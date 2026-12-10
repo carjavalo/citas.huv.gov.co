@@ -105,12 +105,12 @@
                             @error('telefono2') <span class="mt-1 inline-block px-2 text-xs text-red-600">{{ $message }}</span> @enderror
                         </div>
 
-                        {{-- Sección exclusiva Super Admin: restablecer contraseña --}}
-                        @if(auth()->user()->hasRole('Super Admin'))
+                        {{-- Restablecer contraseña: permiso admin.usuarios.cambiar_password (Gestor de permisos) --}}
+                        @if($this->puedeCambiarPassword)
                         <div class="col-span-6 border-t border-gray-200 pt-4 mt-2">
                             <div class="bg-yellow-50 border border-yellow-300 rounded-md p-3">
                                 <label for="nueva_password" class="block text-sm font-semibold text-yellow-800">
-                                    🔐 Restablecer contraseña (Solo Super Admin)
+                                    🔐 Restablecer contraseña
                                 </label>
                                 <p class="text-xs text-yellow-700 mb-2">Ingrese una nueva contraseña para este usuario. El cambio se guardará al hacer clic en Actualizar.</p>
                                 <div>

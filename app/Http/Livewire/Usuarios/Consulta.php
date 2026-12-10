@@ -7,6 +7,7 @@ use App\Models\tipo_identificacion;
 use App\Models\User;
 use App\Models\Sede;
 use App\Models\Pservicio;
+use App\Support\CatalogoPermisos;
 use App\Support\RolesAsignables;
 use Livewire\Component;
 use Spatie\Permission\Models\Role;
@@ -37,7 +38,7 @@ class Consulta extends Component
     public $usu_sede;
     public $usu_pservicio;
 
-    // Campo para que Super Admin pueda restablecer la contraseña del usuario
+    // Nueva contraseña del usuario (permiso admin.usuarios.cambiar_password, Gestor de permisos)
     public $nueva_password;
 
     public function updatingIdentificacion()
@@ -111,6 +112,29 @@ class Consulta extends Component
     private function rolRequiereSede($nombre): bool
     {
         return Role::where('name', $nombre)->where('requiere_sede', true)->exists();
+    }
+
+    /**
+     * Quién restablece contraseñas se decide en el Gestor de permisos
+     * (Consultar usuarios → "Cambiar contraseña de usuarios"). La contraseña
+     * de un Super Admin solo la puede cambiar otro Super Admin.
+     */
+    public function getPuedeCambiarPasswordProperty(): bool
+    {
+        $actual = auth()->user();
+        if (!$actual || !$actual->can('admin.usuarios.cambiar_password')) {
+            return false;
+        }
+        if ($actual->hasRole(CatalogoPermisos::SUPER_ADMIN)) {
+            return true;
+        }
+
+        return $this->usu_id
+            && !User::where('id', $this->usu_id)
+                ->whereHas('roles', function ($q) {
+                    $q->where('name', CatalogoPermisos::SUPER_ADMIN);
+                })
+                ->exists();
     }
 
     private function getRolesVisibles()
@@ -203,7 +227,7 @@ class Consulta extends Component
             'telefono2.digits_between'  => 'Comprueba que el número sea válido.',
         ]);
 
-        if (auth()->user()->hasRole('Super Admin') && filled($this->nueva_password)) {
+        if ($this->puedeCambiarPassword && filled($this->nueva_password)) {
             $this->validate([
                 'nueva_password' => 'min:8',
             ], [
@@ -243,7 +267,7 @@ class Consulta extends Component
                     'pservicio_id'  => $pservicioId,
                 ]);
 
-                if (auth()->user()->hasRole('Super Admin') && filled($this->nueva_password)) {
+                if ($this->puedeCambiarPassword && filled($this->nueva_password)) {
                     User::where('id', $this->usu_id)->update([
                         'password' => Hash::make($this->nueva_password),
                     ]);

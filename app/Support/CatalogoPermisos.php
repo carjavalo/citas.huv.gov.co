@@ -64,6 +64,7 @@ class CatalogoPermisos
             'otras' => [
                 'admin.usuarios.verificar_correo' => 'Autorizar verificación de correo',
                 'admin.usuarios.importar' => 'Importar usuarios desde Excel',
+                'admin.usuarios.cambiar_password' => 'Cambiar contraseña de usuarios',
             ],
         ],
         [
