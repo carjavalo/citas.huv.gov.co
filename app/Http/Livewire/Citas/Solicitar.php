@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 
@@ -71,6 +72,27 @@ class Solicitar extends Component
                 ->where('activo', true)
                 ->get();
         }
+    }
+
+    /**
+     * Etiqueta del select de especialidades: cuando el servicio elegido es
+     * "RADICACIÓN DE CIRUGÍA" se muestra "Proceso". Se compara por nombre
+     * (sin tildes ni mayúsculas) porque el id puede variar entre servidores.
+     */
+    public function getEsRadicacionCirugiaProperty(): bool
+    {
+        if (!$this->selectpespec || !$this->pservicios) {
+            return false;
+        }
+
+        $servicio = collect($this->pservicios)->firstWhere('id', $this->selectpespec);
+        if (!$servicio) {
+            return false;
+        }
+
+        $descripcion = Str::upper(Str::ascii(trim((string) $servicio->descripcion)));
+
+        return Str::contains($descripcion, 'RADICACION DE CIRUGIA');
     }
 
     public function updatedselectpespec()

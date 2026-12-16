@@ -79,9 +79,9 @@
                                             </div>
                                             <div class="col-span-6 sm:col-span-3">        
                                                 @if($selectpespec && !is_null($servicios) && count($servicios) > 0)  
-                                                    <label for="espec" class="block text-sm font-semibold">Especialidades<span class="text-red-500">*</span></label>
+                                                    <label for="espec" class="block text-sm font-semibold">{{ $this->esRadicacionCirugia ? 'Proceso' : 'Especialidades' }}<span class="text-red-500">*</span></label>
                                                     <select wire:model="espec" class="mt-1 block w-full py-2 px-3 border border-gray-300 bg-white rounded-md shadow-sm focus:outline-none sm:text-sm">
-                                                        <option value="">Seleccione una especialidad</option>
+                                                        <option value="">{{ $this->esRadicacionCirugia ? 'Seleccione un proceso' : 'Seleccione una especialidad' }}</option>
                                                         @foreach($servicios as $servicio)
                                                         <option value="{{ $servicio->servcod }}">{{ $servicio->servnomb }}</option>
                                                         @endforeach
