@@ -199,6 +199,7 @@ datos del `.env` dentro de una transacción que se deshace):
 
 ```
 php vendor/bin/phpunit tests/Feature/AlmacenamientoArchivosTest.php
+php vendor/bin/phpunit tests/Feature/LimpiezaDocumentosAntiguosTest.php
 ```
 
 Ojo: no correr toda la carpeta `tests/`. Las pruebas de Jetstream que traía el proyecto usan
@@ -209,3 +210,39 @@ Ojo: no correr toda la carpeta `tests/`. Las pruebas de Jetstream que traía el 
 `php artisan solicitudes:verificar-integridad` revisa que existan los documentos de todas las
 solicitudes, en S3 o en el disco. El script `verificar_integridad_solicitudes.php`, que corre
 tras cada solicitud nueva, omite los de S3.
+
+## Limpieza de documentos antiguos del disco
+
+Para liberar espacio en el disco del servidor, `solicitudes:limpiar-documentos-antiguos` borra de
+`public/Documentos` los documentos de las solicitudes de cita **creadas hasta el 2025-12-31** que:
+
+* están **rechazadas** (estado `Rechazada` o `Rechazado`): los archivos que tienen registrados, o
+* fueron **eliminadas** (ya no están en la base de datos): las carpetas
+  `Documentos/usuario{id}/solicitud_{n}` en las que ninguna solicitud tiene archivos.
+
+Lo que **nunca** borra, para que las solicitudes que se conservan (todas las de 2026 y las
+antiguas que no están rechazadas) sigan viendo sus documentos:
+
+* un archivo que use cualquier otra solicitud (se compara sin distinguir mayúsculas ni
+  codificación). Antes de 2026 la carpeta se numeraba contando carpetas, y una solicitud nueva
+  podía quedar en la carpeta, y hasta en el mismo archivo, de una vieja;
+* un archivo modificado después del 2025-12-31;
+* una carpeta que aparezca en un correo en cola o fallido (tablas `jobs` y `failed_jobs`);
+* nada de S3 ni fuera de `public/Documentos`.
+
+La base de datos no se modifica: en una solicitud rechazada antigua, "Ver" dirá "Documento no
+encontrado". Las carpetas que quedan vacías se borran.
+
+En el servidor, en la carpeta del proyecto:
+
+```
+php artisan solicitudes:limpiar-documentos-antiguos              # 1. simulación: no borra nada
+php artisan solicitudes:limpiar-documentos-antiguos --ejecutar   # 2. borra (pide confirmación)
+```
+
+Cada ejecución muestra cuántos archivos y MB se liberan, qué se conserva y por qué, y deja un
+informe CSV (se abre en Excel) en `storage/app/limpieza-documentos/`. **Revise la simulación y
+saque una copia de `public/Documentos` antes de ejecutar: lo borrado no se recupera.**
+
+Opciones: `--hasta=AAAA-MM-DD` (otra fecha de corte), `--estados=Rechazada,Rechazado`,
+`--sin-eliminadas` (solo rechazadas), `--forzar` (sin confirmación, para tareas programadas).
