@@ -128,8 +128,9 @@ class AlmacenamientoArchivosTest extends TestCase
     }
 
     /** @test */
-    public function si_s3_falla_no_queda_la_solicitud_a_medias()
+    public function sin_respaldo_en_disco_si_s3_falla_no_queda_la_solicitud_a_medias()
     {
+        config(['archivos.respaldo_local' => false]);
         $paciente = $this->usuario('Usuario');
         // Un disco que no acepta archivos: simula S3 caído
         $falla = \Mockery::mock(FilesystemAdapter::class);
@@ -394,8 +395,9 @@ class AlmacenamientoArchivosTest extends TestCase
     }
 
     /** @test */
-    public function si_aws_rechaza_la_subida_el_paciente_ve_un_codigo_y_el_log_dice_la_causa()
+    public function sin_respaldo_si_aws_rechaza_la_subida_el_paciente_ve_un_codigo_y_el_log_dice_la_causa()
     {
+        config(['archivos.respaldo_local' => false]);
         $mock = new MockHandler();
         $mock->append(function (CommandInterface $cmd) {
             return new \Aws\S3\Exception\S3Exception('Access Denied', $cmd, [
@@ -451,8 +453,87 @@ class AlmacenamientoArchivosTest extends TestCase
     }
 
     /** @test */
-    public function si_el_disco_s3_no_se_puede_crear_el_paciente_ve_que_fallaron_los_documentos()
+    public function si_aws_rechaza_la_subida_la_solicitud_se_crea_con_los_documentos_en_el_disco()
     {
+        Storage::fake('upload');
+        $llamadasAS3 = 0;
+        $mock = new MockHandler();
+        foreach (range(1, 3) as $i) {
+            $mock->append(function (CommandInterface $cmd) use (&$llamadasAS3) {
+                $llamadasAS3++;
+
+                return new \Aws\S3\Exception\S3Exception('Access Denied', $cmd, [
+                    'code'     => 'AccessDenied',
+                    'message'  => 'Access Denied',
+                    'response' => new \GuzzleHttp\Psr7\Response(403),
+                ]);
+            });
+        }
+        $cliente = new S3Client([
+            'version' => 'latest', 'region' => 'us-east-1',
+            'credentials' => ['key' => 'prueba', 'secret' => 'prueba'], 'handler' => $mock,
+        ]);
+        Storage::set('s3', new FilesystemAdapter(new Filesystem(new AwsS3Adapter($cliente, 'bucket-prueba', 'citas.huv.gov.co'))));
+
+        $registros = [];
+        \Illuminate\Support\Facades\Log::listen(function ($evento) use (&$registros) {
+            $registros[$evento->message] = $evento->context;
+        });
+
+        $paciente = $this->usuario('Usuario');
+        Livewire::actingAs($paciente)->test(Solicitar::class)
+            ->set('espec', '99')
+            ->set('historia', $this->pdf('Historia clínica.pdf'))
+            ->set('ordenMedica', $this->pdf('o.pdf'))
+            ->set('pacdocid', $this->pdf('d.pdf'))
+            ->call('agendar')
+            ->assertHasNoErrors()
+            ->assertNotEmitted('alertError')
+            ->assertEmitted('alertSuccessCita');
+
+        $sol = solicitudes::where('pacid', $paciente->id)->firstOrFail();
+        $carpeta = 'Documentos/usuario' . $paciente->id . '/solicitud_' . $sol->id;
+        $this->assertSame($carpeta . '/HC_Historia_clinica.pdf', $sol->pachis);
+        $this->assertSame($carpeta . '/OM_o.pdf', $sol->pacordmed);
+        $this->assertSame($carpeta . '/DI_d.pdf', $sol->pacdocid);
+        foreach ([$sol->pachis, $sol->pacordmed, $sol->pacdocid] as $ruta) {
+            Storage::disk('upload')->assertExists($ruta);
+            $this->assertTrue(Archivos::existe($ruta));
+        }
+
+        // Tras el primer rechazo no se vuelve a esperar a S3 con los demás archivos
+        $this->assertSame(1, $llamadasAS3);
+        $this->assertSame('AccessDenied', $registros['S3 falló: el archivo se guardó en el disco del servidor']['causa']['codigo']);
+        $this->assertSame('AccessDenied', $registros['No se pudo subir un archivo a S3']['codigo']);
+    }
+
+    /** @test */
+    public function si_el_servidor_no_tiene_el_paquete_de_s3_la_solicitud_se_crea_con_los_documentos_en_el_disco()
+    {
+        Storage::fake('upload');
+        // Simula un servidor sin el paquete de S3: crear el disco lanza un error.
+        Storage::forgetDisk('s3');
+        config(['filesystems.disks.s3.driver' => 'no-instalado']);
+
+        $paciente = $this->usuario('Usuario');
+        Livewire::actingAs($paciente)->test(Solicitar::class)
+            ->set('espec', '99')
+            ->set('historia', $this->pdf('h.pdf'))
+            ->set('ordenMedica', $this->pdf('o.pdf'))
+            ->set('pacdocid', $this->pdf('d.pdf'))
+            ->call('agendar')
+            ->assertNotEmitted('alertError')
+            ->assertEmitted('alertSuccessCita');
+
+        $sol = solicitudes::where('pacid', $paciente->id)->firstOrFail();
+        $this->assertSame('Documentos/usuario' . $paciente->id . '/solicitud_' . $sol->id . '/HC_h.pdf', $sol->pachis);
+        Storage::disk('upload')->assertExists($sol->pachis);
+    }
+
+    /** @test */
+    public function sin_respaldo_si_el_disco_s3_no_se_puede_crear_el_paciente_ve_que_fallaron_los_documentos()
+    {
+        config(['archivos.respaldo_local' => false]);
         // Simula un servidor sin el paquete de S3: crear el disco lanza un error.
         Storage::forgetDisk('s3');
         config(['filesystems.disks.s3.driver' => 'no-instalado']);
@@ -468,6 +549,25 @@ class AlmacenamientoArchivosTest extends TestCase
         $alerta = collect($prueba->payload['effects']['emits'])->firstWhere('event', 'alertError')['params'][0];
         $this->assertStringStartsWith('No fue posible guardar los documentos adjuntos.', $alerta);
         $this->assertSame(0, solicitudes::where('pacid', $paciente->id)->count());
+    }
+
+    /** @test */
+    public function la_prueba_de_s3_falla_si_s3_falla_aunque_el_respaldo_en_disco_este_activo()
+    {
+        Storage::fake('upload');
+        config([
+            'archivos.respaldo_local'      => true,
+            'filesystems.disks.s3.bucket'  => 'bucket-prueba',
+            'filesystems.disks.s3.region'  => 'us-east-1',
+            'filesystems.disks.s3.key'     => 'prueba',
+            'filesystems.disks.s3.secret'  => 'prueba',
+        ]);
+        Storage::forgetDisk('s3');
+        config(['filesystems.disks.s3.driver' => 'no-instalado']);
+
+        $this->artisan('archivos:probar-s3')->assertExitCode(1);
+        $this->assertSame([], Storage::disk('upload')->allFiles());
+        $this->assertTrue(config('archivos.respaldo_local'));
     }
 
     /** @test */

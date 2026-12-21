@@ -61,7 +61,9 @@ en obstetricia y las campañas funcionan igual con archivos viejos y nuevos.
 
 * Obstetricia: el "adjunto adicional" se guardaba en el campo de la historia clínica y la
   reemplazaba. Ahora cada documento queda en su campo.
-* Si un archivo no se puede guardar (p. ej. S3 no responde), la solicitud no queda registrada
+* Si S3 falla, el archivo se guarda en el disco del servidor (ver "Respaldo en disco") y el
+  usuario no pierde su solicitud.
+* Si un archivo no se puede guardar ni en S3 ni en el disco, la solicitud no queda registrada
   a medias: se borran los archivos ya subidos y la solicitud, y el usuario ve el error para
   reintentar. Lo mismo al agendar una cita y en campañas.
 * Al editar una campaña, el archivo anterior se borra solo cuando el nuevo ya quedó guardado.
@@ -77,6 +79,7 @@ AWS_BUCKET=...                   # nombre del bucket
 AWS_ROOT=citas.huv.gov.co        # carpeta del aplicativo dentro del bucket
 AWS_USE_PATH_STYLE_ENDPOINT=false
 ARCHIVOS_DISCO=s3                # s3 (normal) | local (solo emergencia)
+ARCHIVOS_RESPALDO_LOCAL=true     # si S3 falla, guardar en el disco del servidor
 ARCHIVOS_MINUTOS_URL=60
 ```
 
@@ -126,9 +129,32 @@ falla, muestra el código de AWS y qué revisar.
 `queue:restart` hace que el proceso que envía los correos tome el código nuevo. Si el servidor
 usa OPcache, reinicie también Apache / PHP-FPM después de copiar el código nuevo.
 
+## Respaldo en disco (si S3 falla)
+
+Con `ARCHIVOS_RESPALDO_LOCAL=true` (el valor por defecto), si S3 no acepta un archivo (sin
+conexión, llaves, permisos, paquete no instalado...), el archivo se guarda en el disco del
+servidor, en la misma carpeta que con `ARCHIVOS_DISCO=local`, y la solicitud se crea normalmente.
+Esos archivos se consultan como los anteriores (su ruta no lleva `s3:`).
+
+* El usuario no ve ningún error, así que **hay que revisar el log**: cada archivo que se fue al
+  disco deja la línea `S3 falló: el archivo se guardó en el disco del servidor`, con la causa
+  (`causa.codigo`, ver la tabla de abajo).
+* Tras un fallo de S3, durante un minuto los siguientes archivos van directo al disco, sin
+  esperar otra vez a Amazon (así una solicitud con varios documentos no agota el tiempo de PHP).
+* `php artisan archivos:probar-s3` prueba S3 **sin** respaldo: si dice OK, S3 funciona.
+* Para que el usuario vea el error en vez de guardar en el disco: `ARCHIVOS_RESPALDO_LOCAL=false`.
+
+Para encontrar los archivos que se fueron al disco:
+
+```
+findstr /C:"S3 falló" storage\logs\laravel.log          (Windows)
+grep "S3 falló" storage/logs/laravel.log                (Linux)
+```
+
 ## Si una solicitud no se puede crear
 
-El paciente ve un mensaje con un código, por ejemplo:
+Solo pasa si el archivo no se pudo guardar ni en S3 ni en el disco del servidor (o con
+`ARCHIVOS_RESPALDO_LOCAL=false`). El paciente ve un mensaje con un código, por ejemplo:
 
     No fue posible guardar los documentos adjuntos. Por favor intente nuevamente en unos minutos. (Código: 124133-K7QZ)
 

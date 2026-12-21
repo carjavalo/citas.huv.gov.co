@@ -106,6 +106,12 @@ class Archivos
      * Con ARCHIVOS_DISCO=s3 lo sube a S3 en "$carpeta/$nombre" y devuelve "s3:$carpeta/$nombre".
      * Con ARCHIVOS_DISCO=local lo guarda como antes en $discoLocal, en $carpetaLocal (o $carpeta).
      *
+     * Respaldo (ARCHIVOS_RESPALDO_LOCAL=true, el valor por defecto): si S3 falla, el archivo se
+     * guarda en el disco como con ARCHIVOS_DISCO=local, para que el usuario no pierda su
+     * solicitud. La causa queda en el log ("S3 falló: el archivo se guardó en el disco del
+     * servidor") y, durante un minuto, los siguientes archivos van directo al disco sin volver a
+     * esperar a S3.
+     *
      * @throws ErrorAlmacenamiento si no se pudo guardar: quien llama no debe registrar la ruta.
      */
     public static function guardar(
@@ -117,14 +123,83 @@ class Archivos
         ?string $carpetaLocal = null
     ): string {
         if (!self::usaS3()) {
-            $carpetaLocal = trim($carpetaLocal ?? $carpeta, '/');
-            if ($archivo->storeAs($carpetaLocal, $nombre, $discoLocal) === false) {
-                throw new ErrorAlmacenamiento("No se pudo guardar el archivo {$nombre} en el disco {$discoLocal}.");
-            }
-
-            return $carpetaLocal . '/' . $nombre;
+            return self::guardarEnDisco($archivo, $carpetaLocal ?? $carpeta, $nombre, $discoLocal);
         }
 
+        $respaldo = self::respaldoLocalActivo();
+        $falloReciente = $respaldo ? self::falloRecienteDeS3() : null;
+        if ($falloReciente === null) {
+            try {
+                return self::guardarEnS3($archivo, $carpeta, $nombre, $metadatos);
+            } catch (ErrorAlmacenamiento $e) {
+                if (!$respaldo) {
+                    throw $e;
+                }
+                self::recordarFalloDeS3($e);
+                $falloReciente = $e;
+            }
+        }
+
+        try {
+            $ruta = self::guardarEnDisco($archivo, $carpetaLocal ?? $carpeta, $nombre, $discoLocal);
+        } catch (\Throwable $errorDisco) {
+            Log::error('Tampoco se pudo guardar el archivo en el disco del servidor', [
+                'archivo' => $nombre,
+                'disco'   => $discoLocal,
+                'error'   => $errorDisco->getMessage(),
+            ]);
+            throw $falloReciente;
+        }
+
+        Log::warning('S3 falló: el archivo se guardó en el disco del servidor', [
+            'ruta'  => $ruta,
+            'disco' => $discoLocal,
+            'causa' => self::describirError($falloReciente),
+        ]);
+
+        return $ruta;
+    }
+
+    /** ¿Si S3 falla se guarda en el disco del servidor? (ARCHIVOS_RESPALDO_LOCAL, por defecto sí) */
+    public static function respaldoLocalActivo(): bool
+    {
+        return filter_var(config('archivos.respaldo_local', true), FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /** Guarda en el disco del servidor, como antes de S3. Devuelve la ruta relativa al disco. */
+    private static function guardarEnDisco(UploadedFile $archivo, string $carpeta, string $nombre, string $disco): string
+    {
+        $carpeta = trim($carpeta, '/');
+        if ($archivo->storeAs($carpeta, $nombre, $disco) === false) {
+            throw new ErrorAlmacenamiento("No se pudo guardar el archivo {$nombre} en el disco {$disco}.");
+        }
+
+        return $carpeta . '/' . $nombre;
+    }
+
+    /**
+     * Último fallo de S3 si ocurrió hace menos de un minuto en este proceso. Evita que cada
+     * archivo de una misma solicitud espere de nuevo a que S3 responda (p. ej. 15 s de espera
+     * por archivo cuando no hay conexión), lo que podía agotar el tiempo máximo de PHP.
+     */
+    private static function falloRecienteDeS3(): ?ErrorAlmacenamiento
+    {
+        if (!app()->bound('archivos.fallo_s3')) {
+            return null;
+        }
+        $fallo = app('archivos.fallo_s3');
+
+        return microtime(true) < $fallo['hasta'] ? $fallo['error'] : null;
+    }
+
+    private static function recordarFalloDeS3(ErrorAlmacenamiento $error): void
+    {
+        app()->instance('archivos.fallo_s3', ['hasta' => microtime(true) + 60, 'error' => $error]);
+    }
+
+    /** Sube el archivo a S3 y devuelve "s3:$carpeta/$nombre". */
+    private static function guardarEnS3(UploadedFile $archivo, string $carpeta, string $nombre, array $metadatos): string
+    {
         $carpeta = trim($carpeta, '/');
         $clave = $carpeta . '/' . $nombre;
         try {
@@ -144,7 +219,12 @@ class Archivos
         }
         if ($adaptador === null) {
             // Disco de pruebas (Storage::fake) u otro controlador distinto de S3.
-            if (Storage::disk(self::DISCO_S3)->putFileAs($carpeta, $archivo, $nombre) === false) {
+            try {
+                $guardado = Storage::disk(self::DISCO_S3)->putFileAs($carpeta, $archivo, $nombre);
+            } catch (\Throwable $e) {
+                throw new ErrorAlmacenamiento("No se pudo guardar el archivo {$clave} en S3: " . self::describirError($e)['codigo'], 0, $e);
+            }
+            if ($guardado === false) {
                 throw new ErrorAlmacenamiento("No se pudo guardar el archivo {$clave} en S3.");
             }
 

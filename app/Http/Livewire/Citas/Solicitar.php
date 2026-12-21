@@ -244,9 +244,11 @@ class Solicitar extends Component
             $rutaBase = 'Documentos/usuario' . $userId . '/solicitud_' . $sol->id;
 
             // 4. Almacenar los archivos y 5. actualizar el registro con sus rutas definitivas.
-            //    Si alguno no se puede guardar (p. ej. S3 no responde), se deshace todo: se
-            //    borran los ya subidos y la solicitud, para que no quede una solicitud con
-            //    documentos faltantes o rutas 'pendiente'. El paciente ve el error y reintenta.
+            //    Si S3 falla, Archivos::guardar() los deja en el disco del servidor ($rutaBase)
+            //    y la solicitud se crea igual (ARCHIVOS_RESPALDO_LOCAL). Si ni así se puede
+            //    guardar alguno, se deshace todo: se borran los ya guardados y la solicitud,
+            //    para que no quede una solicitud con documentos faltantes o rutas 'pendiente'.
+            //    El paciente ve el error y reintenta.
             $rutas = ['pacauto' => null, 'soporte_patologia' => null];
             try {
                 foreach ($documentos as $campo => [$prefijo, $archivo, $nombre]) {
@@ -282,7 +284,7 @@ class Solicitar extends Component
                 'pacid' => $userId,
                 'solnum' => $sol->solnum,
                 'id' => $sol->id,
-                'ruta' => Archivos::usaS3() ? 's3:' . $carpetaS3 : $rutaBase,
+                'rutas' => array_filter($rutas),
             ]);
 
             $this->emit('alertSuccessCita', 'Solicitud #' . $sol->solnum . ' enviada satisfactoriamente.');

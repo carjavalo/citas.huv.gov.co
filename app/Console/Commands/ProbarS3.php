@@ -26,6 +26,9 @@ class ProbarS3 extends Command
 
         $this->line('Configuración (sin las llaves):');
         $this->line('  ARCHIVOS_DISCO      : ' . config('archivos.disco_nuevos') . (Archivos::usaS3() ? '' : '  <-- los archivos nuevos NO van a S3'));
+        $this->line('  ARCHIVOS_RESPALDO_LOCAL: ' . (Archivos::respaldoLocalActivo()
+            ? 'sí (si S3 falla, los archivos se guardan en el disco del servidor)'
+            : 'no (si S3 falla, el usuario ve el error)'));
         $this->line('  AWS_BUCKET          : ' . ($config['bucket'] ?: '(vacío)'));
         $this->line('  AWS_DEFAULT_REGION  : ' . ($config['region'] ?: '(vacío)'));
         $this->line('  AWS_ROOT (carpeta)  : ' . ($config['root'] ?: '(raíz del bucket)'));
@@ -48,10 +51,12 @@ class ProbarS3 extends Command
         $archivo = new UploadedFile($temporal, 'prueba-conexion-ñ.txt', 'text/plain', null, true);
         $ruta = null;
         $anterior = config('archivos.disco_nuevos');
+        $respaldoAnterior = config('archivos.respaldo_local');
         $paso = '1. Subida';
 
         try {
-            config(['archivos.disco_nuevos' => 's3']); // la prueba siempre va a S3
+            // La prueba siempre va a S3 y sin el respaldo en disco: si S3 falla, debe decirlo.
+            config(['archivos.disco_nuevos' => 's3', 'archivos.respaldo_local' => false]);
             $ruta = Archivos::guardar($archivo, 'pruebas', 'prueba-' . now()->format('Ymd-His') . '.txt', [
                 'tipo-documento' => 'PRUEBA',
             ]);
@@ -94,7 +99,7 @@ class ProbarS3 extends Command
 
             return self::FAILURE;
         } finally {
-            config(['archivos.disco_nuevos' => $anterior]);
+            config(['archivos.disco_nuevos' => $anterior, 'archivos.respaldo_local' => $respaldoAnterior]);
             if ($ruta) {
                 Archivos::eliminar($ruta);
             }

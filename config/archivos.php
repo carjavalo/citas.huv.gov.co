@@ -21,6 +21,11 @@ return [
     // los archivos nuevos vuelven a guardarse en el disco del servidor).
     'disco_nuevos' => env('ARCHIVOS_DISCO', 's3'),
 
+    // Si S3 falla al guardar un archivo (sin conexión, llaves, permisos...), se guarda en el
+    // disco del servidor, en la carpeta de antes, para que el usuario no pierda su solicitud.
+    // La causa queda en storage/logs/laravel.log. false = mostrar el error y no guardar nada.
+    'respaldo_local' => env('ARCHIVOS_RESPALDO_LOCAL', true),
+
     // Minutos de validez de los enlaces temporales de S3 con que se muestran
     // las imágenes, videos y PDF de las campañas.
     'minutos_url_temporal' => (int) env('ARCHIVOS_MINUTOS_URL', 60),
