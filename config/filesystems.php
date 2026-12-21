@@ -63,6 +63,16 @@ return [
             'url' => env('AWS_URL'),
             'endpoint' => env('AWS_ENDPOINT'),
             'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
+            'http' => array_filter([
+                // Si el PHP del servidor no tiene certificados raíz ("cURL error 60"), se puede
+                // indicar aquí la ruta de un cacert.pem sin tocar el php.ini.
+                'verify' => env('AWS_CA_BUNDLE') ?: true,
+                'connect_timeout' => 15,
+                // Si el servidor sale a internet por un proxy, p. ej. http://proxy.huv.local:3128
+                'proxy' => env('AWS_PROXY'),
+            ], function ($valor) {
+                return $valor !== null && $valor !== '';
+            }),
         ],
 
         'obstetricia' => [

@@ -8,6 +8,7 @@ use App\Models\servicios;
 use App\Models\solicitudes;
 use App\Models\Sede;
 use App\Support\Archivos;
+use App\Support\ErrorAlmacenamiento;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -292,13 +293,24 @@ class Solicitar extends Component
         } catch (\Illuminate\Validation\ValidationException $e) {
             throw $e; // Re-lanzar excepciones de validación para que Livewire las maneje
         } catch (\Throwable $th) {
+            // El código se muestra al usuario y queda en el log: con él se encuentra el detalle
+            // técnico en storage/logs/laravel.log ("Error al crear solicitud").
+            $referencia = now()->format('His') . '-' . strtoupper(Str::random(4));
+            $esAlmacenamiento = $th instanceof ErrorAlmacenamiento;
+
             \Log::error('Error al crear solicitud', [
+                'referencia' => $referencia,
                 'pacid' => $userId,
                 'error' => $th->getMessage(),
+                'tipo' => get_class($th),
+                'causa' => $esAlmacenamiento ? Archivos::describirError($th) : null,
                 'archivo' => $th->getFile(),
                 'linea' => $th->getLine(),
             ]);
-            $this->emit('alertError', 'Ocurrió un error al crear la solicitud. Por favor intente nuevamente.');
+            $this->emit('alertError', ($esAlmacenamiento
+                ? 'No fue posible guardar los documentos adjuntos. Por favor intente nuevamente en unos minutos.'
+                : 'Ocurrió un error al crear la solicitud. Por favor intente nuevamente.')
+                . ' (Código: ' . $referencia . ')');
         } finally {
             $this->procesando = false; // Liberar la bandera siempre
         }

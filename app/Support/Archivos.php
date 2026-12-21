@@ -106,7 +106,7 @@ class Archivos
      * Con ARCHIVOS_DISCO=s3 lo sube a S3 en "$carpeta/$nombre" y devuelve "s3:$carpeta/$nombre".
      * Con ARCHIVOS_DISCO=local lo guarda como antes en $discoLocal, en $carpetaLocal (o $carpeta).
      *
-     * @throws RuntimeException si no se pudo guardar: quien llama no debe registrar la ruta.
+     * @throws ErrorAlmacenamiento si no se pudo guardar: quien llama no debe registrar la ruta.
      */
     public static function guardar(
         UploadedFile $archivo,
@@ -119,7 +119,7 @@ class Archivos
         if (!self::usaS3()) {
             $carpetaLocal = trim($carpetaLocal ?? $carpeta, '/');
             if ($archivo->storeAs($carpetaLocal, $nombre, $discoLocal) === false) {
-                throw new RuntimeException("No se pudo guardar el archivo {$nombre} en el disco {$discoLocal}.");
+                throw new ErrorAlmacenamiento("No se pudo guardar el archivo {$nombre} en el disco {$discoLocal}.");
             }
 
             return $carpetaLocal . '/' . $nombre;
@@ -127,14 +127,19 @@ class Archivos
 
         $carpeta = trim($carpeta, '/');
         $clave = $carpeta . '/' . $nombre;
-        $tipo = $archivo->getMimeType() ?: 'application/octet-stream';
+        try {
+            $tipo = $archivo->getMimeType() ?: $archivo->getClientMimeType();
+        } catch (\Throwable $e) {
+            $tipo = $archivo->getClientMimeType();
+        }
+        $tipo = $tipo ?: 'application/octet-stream';
         $metadatos = self::limpiarMetadatos($metadatos + ['nombre-original' => $archivo->getClientOriginalName()]);
 
         $adaptador = self::adaptadorS3();
         if ($adaptador === null) {
             // Disco de pruebas (Storage::fake) u otro controlador distinto de S3.
             if (Storage::disk(self::DISCO_S3)->putFileAs($carpeta, $archivo, $nombre) === false) {
-                throw new RuntimeException("No se pudo guardar el archivo {$clave} en S3.");
+                throw new ErrorAlmacenamiento("No se pudo guardar el archivo {$clave} en S3.");
             }
 
             return self::PREFIJO_S3 . $clave;
@@ -143,9 +148,14 @@ class Archivos
         // Se sube con el SDK de AWS y no con putFileAs(): el adaptador de Flysystem 1 envía
         // siempre un ACL, y los buckets con los ACL desactivados (el valor por defecto de AWS
         // desde 2023) rechazan esas subidas. Sin ACL el objeto queda privado.
-        $cuerpo = fopen($archivo->getRealPath(), 'rb');
-        if ($cuerpo === false) {
-            throw new RuntimeException("No se pudo leer el archivo temporal de {$nombre}.");
+        $cuerpo = self::abrirParaLeer($archivo);
+        if (!is_resource($cuerpo)) {
+            Log::error('No se pudo leer el archivo temporal de una subida', [
+                'clave' => $clave,
+                'ruta'  => $archivo->getRealPath(),
+                'disco_temporal_livewire' => config('livewire.temporary_file_upload.disk'),
+            ]);
+            throw new ErrorAlmacenamiento("No se pudo leer el archivo temporal de {$nombre}.");
         }
 
         $parametros = ['ContentType' => $tipo, 'Metadata' => $metadatos];
@@ -162,8 +172,12 @@ class Archivos
                 $adaptador->getClient()->putObject($destino + $parametros + ['Body' => $cuerpo]);
             }
         } catch (\Throwable $e) {
-            Log::error('No se pudo subir un archivo a S3', ['clave' => $clave, 'error' => $e->getMessage()]);
-            throw new RuntimeException("No se pudo guardar el archivo {$nombre} en S3.", 0, $e);
+            Log::error('No se pudo subir un archivo a S3', self::describirError($e) + [
+                'clave'  => $clave,
+                'bucket' => $destino['Bucket'],
+                'region' => config('filesystems.disks.s3.region'),
+            ]);
+            throw new ErrorAlmacenamiento("No se pudo guardar el archivo {$nombre} en S3: " . self::describirError($e)['codigo'], 0, $e);
         } finally {
             if (is_resource($cuerpo)) {
                 fclose($cuerpo);
@@ -363,6 +377,109 @@ class Archivos
         $nombre = basename(str_replace('\\', '/', (string) $ruta));
 
         return self::esS3($ruta) ? preg_replace('/^(CERT|ADJ\d+)_/', '', $nombre) : $nombre;
+    }
+
+    /**
+     * Resume un error de S3 para el log y para el comando archivos:probar-s3:
+     * código de AWS (AccessDenied, InvalidAccessKeyId...) o uno propio para fallas de red.
+     */
+    public static function describirError(\Throwable $error): array
+    {
+        $aws = null;
+        $original = $error;
+        for ($e = $error; $e !== null; $e = $e->getPrevious()) {
+            $original = $e; // la causa más interna
+            if ($e instanceof \Aws\Exception\AwsException || $e instanceof \Aws\Exception\CredentialsException) {
+                $aws = $e;
+                break;
+            }
+        }
+        $base = $aws ?: $original;
+        $mensaje = $base->getMessage();
+        $codigo = null;
+        $http = null;
+        $regionBucket = null;
+
+        if ($aws instanceof \Aws\Exception\AwsException) {
+            $codigo = $aws->getAwsErrorCode();
+            $http = $aws->getStatusCode();
+            $mensaje = $aws->getAwsErrorMessage() ?: $mensaje;
+            if ($aws->getResponse()) {
+                $regionBucket = $aws->getResponse()->getHeaderLine('x-amz-bucket-region') ?: null;
+            }
+        } elseif ($aws instanceof \Aws\Exception\CredentialsException) {
+            $codigo = 'SIN_CREDENCIALES';
+        }
+
+        if (!$codigo) {
+            if (preg_match('/cURL error 60|SSL certificate|certificate verify|unable to get local issuer/i', $mensaje)) {
+                $codigo = 'CERTIFICADO_SSL';
+            } elseif (preg_match('/cURL error (6|7|28|35|52|56)\b|Could not resolve|timed out|Connection refused/i', $mensaje)) {
+                $codigo = 'SIN_CONEXION';
+            } else {
+                $codigo = class_basename($base);
+            }
+        }
+
+        return array_filter([
+            'codigo'        => $codigo,
+            'http'          => $http,
+            'region_bucket' => $regionBucket,
+            'mensaje'       => mb_substr((string) $mensaje, 0, 500),
+        ], function ($valor) {
+            return $valor !== null && $valor !== '';
+        });
+    }
+
+    /** Qué revisar según el código que devuelve describirError(). */
+    public static function pistaPara(string $codigo): string
+    {
+        $pistas = [
+            'AccessDenied'                 => 'El usuario de AWS no tiene permiso (s3:PutObject, s3:GetObject, s3:DeleteObject, s3:ListBucket) sobre la carpeta AWS_ROOT, o la política del bucket exige otra condición (p. ej. cifrado).',
+            'AllAccessDisabled'            => 'El acceso al bucket está deshabilitado.',
+            'InvalidAccessKeyId'           => 'AWS_ACCESS_KEY_ID no existe o está desactivada.',
+            'SignatureDoesNotMatch'        => 'AWS_SECRET_ACCESS_KEY no corresponde a la llave (revise espacios o comillas en el .env).',
+            'NoSuchBucket'                 => 'No existe un bucket con el nombre de AWS_BUCKET.',
+            'PermanentRedirect'            => 'AWS_DEFAULT_REGION no es la región del bucket.',
+            'PermanentRedirectException'   => 'AWS_DEFAULT_REGION no es la región del bucket.',
+            'AuthorizationHeaderMalformed' => 'AWS_DEFAULT_REGION no es la región del bucket.',
+            'RequestTimeTooSkewed'         => 'La hora del servidor está desfasada: sincronícela (NTP).',
+            'CERTIFICADO_SSL'              => 'El PHP del servidor no tiene certificados raíz. Configure curl.cainfo y openssl.cafile en el php.ini que usa el sitio web, o ponga en el .env AWS_CA_BUNDLE=ruta\\a\\cacert.pem.',
+            'SIN_CONEXION'                 => 'El servidor no logra conectarse a Amazon: revise DNS y firewall (salida HTTPS, puerto 443, a *.amazonaws.com). Si sale a internet por un proxy, póngalo en el .env: AWS_PROXY=http://servidor:puerto',
+            'SIN_CREDENCIALES'             => 'Faltan AWS_ACCESS_KEY_ID y AWS_SECRET_ACCESS_KEY, o la configuración está en caché: ejecute php artisan config:clear.',
+        ];
+
+        return $pistas[$codigo] ?? '';
+    }
+
+    /**
+     * Abre el archivo subido para leerlo. Los temporales de Livewire están normalmente en el
+     * disco del servidor; si estuvieran en otro disco, se leen a través de ese disco.
+     *
+     * @return resource|null
+     */
+    private static function abrirParaLeer(UploadedFile $archivo)
+    {
+        $ruta = $archivo->getRealPath();
+        if (is_string($ruta) && $ruta !== '' && is_file($ruta) && is_readable($ruta)) {
+            $flujo = @fopen($ruta, 'rb');
+            if (is_resource($flujo)) {
+                return $flujo;
+            }
+        }
+
+        if (method_exists($archivo, 'readStream')) {
+            try {
+                $flujo = $archivo->readStream();
+                if (is_resource($flujo)) {
+                    return $flujo;
+                }
+            } catch (\Throwable $e) {
+                // Se informa abajo como "no se pudo leer el archivo temporal".
+            }
+        }
+
+        return null;
     }
 
     /** Adaptador de S3 del disco "s3", o null si el disco no es de S3 (p. ej. en las pruebas). */

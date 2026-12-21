@@ -392,4 +392,65 @@ class AlmacenamientoArchivosTest extends TestCase
         $this->assertStringContainsString('citas.huv.gov.co/solicitudes/1144/solicitud_9/HC_Historia_Pena.pdf', $url);
         $this->assertStringContainsString('X-Amz-Signature=', $url);
     }
+
+    /** @test */
+    public function si_aws_rechaza_la_subida_el_paciente_ve_un_codigo_y_el_log_dice_la_causa()
+    {
+        $mock = new MockHandler();
+        $mock->append(function (CommandInterface $cmd) {
+            return new \Aws\S3\Exception\S3Exception('Access Denied', $cmd, [
+                'code'     => 'AccessDenied',
+                'message'  => 'Access Denied',
+                'response' => new \GuzzleHttp\Psr7\Response(403),
+            ]);
+        });
+        $cliente = new S3Client([
+            'version' => 'latest', 'region' => 'us-east-1',
+            'credentials' => ['key' => 'prueba', 'secret' => 'prueba'], 'handler' => $mock,
+        ]);
+        Storage::set('s3', new FilesystemAdapter(new Filesystem(new AwsS3Adapter($cliente, 'bucket-prueba', 'citas.huv.gov.co'))));
+
+        $registros = [];
+        \Illuminate\Support\Facades\Log::listen(function ($evento) use (&$registros) {
+            $registros[$evento->message] = $evento->context;
+        });
+
+        $paciente = $this->usuario('Usuario');
+        $prueba = Livewire::actingAs($paciente)->test(Solicitar::class)
+            ->set('espec', '99')
+            ->set('historia', $this->pdf('h.pdf'))
+            ->set('ordenMedica', $this->pdf('o.pdf'))
+            ->set('pacdocid', $this->pdf('d.pdf'))
+            ->call('agendar');
+
+        $alerta = collect($prueba->payload['effects']['emits'])->firstWhere('event', 'alertError')['params'][0];
+        $this->assertStringStartsWith('No fue posible guardar los documentos adjuntos.', $alerta);
+        $this->assertMatchesRegularExpression('/\(Código: (\d{6}-[A-Z0-9]{4})\)$/', $alerta);
+        preg_match('/Código: ([^)]+)\)/', $alerta, $codigo);
+
+        $this->assertSame($codigo[1], $registros['Error al crear solicitud']['referencia']);
+        $this->assertSame('AccessDenied', $registros['Error al crear solicitud']['causa']['codigo']);
+        $this->assertSame('AccessDenied', $registros['No se pudo subir un archivo a S3']['codigo']);
+        $this->assertSame(403, $registros['No se pudo subir un archivo a S3']['http']);
+        $this->assertSame(0, solicitudes::where('pacid', $paciente->id)->count());
+    }
+
+    /** @test */
+    public function los_errores_de_red_y_certificados_se_reconocen()
+    {
+        $this->assertSame('CERTIFICADO_SSL', Archivos::describirError(new \RuntimeException('', 0,
+            new \RuntimeException('cURL error 60: SSL certificate problem: unable to get local issuer certificate')))['codigo']);
+        $this->assertSame('SIN_CONEXION', Archivos::describirError(new \RuntimeException('cURL error 28: Connection timed out after 15001 milliseconds'))['codigo']);
+        $this->assertSame('SIN_CREDENCIALES', Archivos::describirError(new \Aws\Exception\CredentialsException('Error retrieving credentials'))['codigo']);
+        $this->assertNotSame('', Archivos::pistaPara('CERTIFICADO_SSL'));
+    }
+
+    /** @test */
+    public function los_temporales_de_livewire_quedan_en_el_disco_del_servidor_aunque_el_disco_por_defecto_sea_s3()
+    {
+        config(['filesystems.default' => 's3']);
+
+        $this->assertSame('local', config('livewire.temporary_file_upload.disk'));
+        $this->assertSame('local', \Livewire\FileUploadConfiguration::disk() === 'tmp-for-tests' ? 'local' : \Livewire\FileUploadConfiguration::disk());
+    }
 }

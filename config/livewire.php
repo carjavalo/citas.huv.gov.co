@@ -96,7 +96,9 @@ return [
     */
 
     'temporary_file_upload' => [
-        'disk' => null,        // Example: 'local', 's3'              Default: 'default'
+        // Siempre en el disco del servidor, aunque FILESYSTEM_DRIVER sea s3: el aplicativo lee
+        // estos temporales del disco para subirlos a S3 (ver app/Support/Archivos.php).
+        'disk' => env('LIVEWIRE_DISCO_TEMPORAL', 'local'),
         'rules' => 'max:102400',       // Example: ['file', 'mimes:png,jpg']  Default: ['required', 'file', 'max:12288'] (12MB)
         'directory' => null,   // Example: 'tmp'                      Default  'livewire-tmp'
         'middleware' => null,  // Example: 'throttle:5,1'             Default: 'throttle:60,1'

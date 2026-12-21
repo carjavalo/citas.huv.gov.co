@@ -82,8 +82,10 @@ ARCHIVOS_MINUTOS_URL=60
 
 * **No cambiar `AWS_ROOT` después de empezar a usar S3**: las rutas se guardan relativas a esa
   carpeta.
-* **No poner `FILESYSTEM_DRIVER=s3`**: Livewire guarda en el disco por defecto los archivos
-  temporales de cada subida, y esos deben quedar en el servidor.
+* **Dejar `FILESYSTEM_DRIVER=local`**. Los archivos temporales de cada subida (Livewire) quedan
+  siempre en el servidor (`storage/app/livewire-tmp`), aunque se cambie ese valor.
+* `AWS_CA_BUNDLE` (opcional): ruta de un `cacert.pem`, solo si el PHP del servidor no tiene
+  certificados raíz y no se puede corregir el php.ini.
 * Si `citas.huv.gov.co` fuera el nombre del bucket y no una carpeta: `AWS_BUCKET=citas.huv.gov.co`,
   `AWS_ROOT=` vacío y `AWS_USE_PATH_STYLE_ENDPOINT=true` (por los puntos en el nombre).
 * El usuario de AWS necesita, sobre `citas.huv.gov.co/*` del bucket: `s3:PutObject`,
@@ -101,9 +103,36 @@ php artisan archivos:probar-s3
 php artisan queue:restart
 ```
 
-`archivos:probar-s3` sube un archivo de prueba a `citas.huv.gov.co/pruebas/`, lo lee, genera un
-enlace temporal y lo borra. Si todo sale OK, el aplicativo ya guarda en S3.
-`queue:restart` hace que el proceso que envía los correos tome el código nuevo.
+`archivos:probar-s3` revisa el entorno (extensiones de PHP, paquete de AWS, configuración en
+caché, carpeta de temporales) y luego sube un archivo de prueba a `citas.huv.gov.co/pruebas/`, lo
+lee, genera un enlace temporal y lo borra. Si todo sale OK, el aplicativo ya guarda en S3. Si
+falla, muestra el código de AWS y qué revisar.
+`queue:restart` hace que el proceso que envía los correos tome el código nuevo. Si el servidor
+usa OPcache, reinicie también Apache / PHP-FPM después de copiar el código nuevo.
+
+## Si una solicitud no se puede crear
+
+El paciente ve un mensaje con un código, por ejemplo:
+
+    No fue posible guardar los documentos adjuntos. Por favor intente nuevamente en unos minutos. (Código: 124133-K7QZ)
+
+Ese código está en `storage/logs/laravel.log` del servidor, en la línea `Error al crear solicitud`
+(campo `referencia`). Justo antes está la línea `No se pudo subir un archivo a S3` con el código de
+AWS (`codigo`), que dice la causa:
+
+| Código | Qué revisar |
+|---|---|
+| `AccessDenied` | Permisos del usuario de AWS sobre la carpeta, o una condición de la política del bucket |
+| `InvalidAccessKeyId` / `SignatureDoesNotMatch` | Llaves del `.env` (espacios, comillas, llave desactivada) |
+| `NoSuchBucket` | `AWS_BUCKET` |
+| `PermanentRedirect...` / `AuthorizationHeaderMalformed` | `AWS_DEFAULT_REGION` no es la región del bucket |
+| `CERTIFICADO_SSL` (cURL error 60) | El PHP del sitio web no tiene certificados raíz: `curl.cainfo` y `openssl.cafile` en su php.ini, o `AWS_CA_BUNDLE=ruta\a\cacert.pem` en el `.env` |
+| `SIN_CONEXION` | DNS o firewall: el servidor debe poder salir por HTTPS (443) a `*.amazonaws.com`. Si usa proxy: `AWS_PROXY=http://servidor:puerto` en el `.env` |
+| `SIN_CREDENCIALES` | Llaves vacías, o configuración en caché: `php artisan config:clear` |
+| `RequestTimeTooSkewed` | La hora del servidor |
+
+Si el mensaje no dice "documentos adjuntos", el error es de otra parte (base de datos, código no
+copiado completo, etc.) y el detalle está en la misma línea `Error al crear solicitud`.
 
 ## Pruebas automáticas
 
