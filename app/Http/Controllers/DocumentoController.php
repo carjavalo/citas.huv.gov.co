@@ -134,7 +134,8 @@ class DocumentoController extends Controller
 
         $this->autorizar((int) $solicitud->pacid);
 
-        return Archivos::respuesta($ruta, 'inline');
+        // Redirige al enlace temporal de S3: el navegador abre el documento desde Amazon.
+        return Archivos::abrir($ruta, 'inline');
     }
 
     /**

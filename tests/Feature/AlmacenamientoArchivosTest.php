@@ -214,6 +214,90 @@ class AlmacenamientoArchivosTest extends TestCase
     }
 
     /** @test */
+    public function ver_un_documento_de_s3_redirige_a_un_enlace_temporal_de_amazon()
+    {
+        $peticiones = [];
+        $mock = new MockHandler();
+        $cabecera = function (CommandInterface $cmd) use (&$peticiones) {
+            $peticiones[] = $cmd;
+
+            return new Result([
+                'ContentType' => 'application/pdf',
+                'Metadata'    => ['nombre-original' => rawurlencode('Historia Peña.pdf')],
+            ]);
+        };
+        $mock->append($cabecera, $cabecera);
+        $mock->append(function (CommandInterface $cmd) use (&$peticiones) {
+            $peticiones[] = $cmd;
+
+            return new \Aws\S3\Exception\S3Exception('Not Found', $cmd, [
+                'code' => 'NotFound', 'response' => new \GuzzleHttp\Psr7\Response(404),
+            ]);
+        });
+        $cliente = new S3Client([
+            'version' => 'latest', 'region' => 'us-east-1',
+            'credentials' => ['key' => 'prueba', 'secret' => 'prueba'], 'handler' => $mock,
+        ]);
+        Storage::set('s3', new FilesystemAdapter(new Filesystem(new AwsS3Adapter($cliente, 'bucket-prueba', 'citas.huv.gov.co'))));
+
+        $paciente = $this->usuario('Usuario');
+        $otro = $this->usuario('Usuario');
+        $personal = $this->usuario('Consultor');
+        $sol = $this->solicitud($paciente);
+        $clave = 'solicitudes/' . $paciente->ndocumento . '/solicitud_' . $sol->id . '/HC_Historia_Pena.pdf';
+        $sol->update(['pachis' => 's3:' . $clave, 'pacdocid' => 's3:solicitudes/' . $paciente->ndocumento . '/solicitud_' . $sol->id . '/DI_borrado.pdf']);
+        $url = DocumentoController::generarUrl('s3:' . $clave);
+
+        // Otro paciente: 403 sin consultar a Amazon
+        $this->como($otro)->get($url)->assertForbidden();
+        $this->assertCount(0, $peticiones);
+
+        $respuesta = $this->como($paciente)->get($url);
+        $respuesta->assertRedirect();
+        $this->assertStringContainsString('no-store', $respuesta->headers->get('Cache-Control'));
+        $destino = parse_url($respuesta->headers->get('Location'));
+        parse_str($destino['query'], $parametros);
+        $this->assertSame('https', $destino['scheme']);
+        $this->assertSame('bucket-prueba.s3.amazonaws.com', $destino['host']);
+        $this->assertSame('/citas.huv.gov.co/' . $clave, $destino['path']);
+        $this->assertSame('900', $parametros['X-Amz-Expires']); // 15 minutos
+        $this->assertNotEmpty($parametros['X-Amz-Signature']);
+        $this->assertSame('application/pdf', $parametros['response-content-type']);
+        $this->assertStringStartsWith('inline;', $parametros['response-content-disposition']);
+        $this->assertStringContainsString("filename*=utf-8''Historia%20Pe%C3%B1a.pdf", $parametros['response-content-disposition']);
+        $this->assertSame('HeadObject', $peticiones[0]->getName());
+
+        $this->como($personal)->get($url)->assertRedirect();
+
+        // Registrado en la solicitud pero ya no está en S3: 404 del aplicativo
+        $this->como($paciente)->get(DocumentoController::generarUrl($sol->pacdocid))->assertNotFound();
+    }
+
+    /** @test */
+    public function sin_ver_directo_el_servidor_transmite_el_documento_de_s3()
+    {
+        config(['archivos.ver_directo_s3' => false]);
+        $mock = new MockHandler();
+        $mock->append(new Result([
+            'Body' => Utils::streamFor('%PDF-1.4 desde s3'), 'ContentType' => 'application/pdf', 'Metadata' => [],
+        ]));
+        $cliente = new S3Client([
+            'version' => 'latest', 'region' => 'us-east-1',
+            'credentials' => ['key' => 'prueba', 'secret' => 'prueba'], 'handler' => $mock,
+        ]);
+        Storage::set('s3', new FilesystemAdapter(new Filesystem(new AwsS3Adapter($cliente, 'bucket-prueba', 'citas.huv.gov.co'))));
+
+        $paciente = $this->usuario('Usuario');
+        $sol = $this->solicitud($paciente);
+        $ruta = 's3:solicitudes/' . $paciente->ndocumento . '/solicitud_' . $sol->id . '/HC_h.pdf';
+        $sol->update(['pachis' => $ruta]);
+
+        $respuesta = $this->como($paciente)->get(DocumentoController::generarUrl($ruta));
+        $respuesta->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        $this->assertSame('%PDF-1.4 desde s3', $respuesta->streamedContent());
+    }
+
+    /** @test */
     public function los_documentos_anteriores_del_disco_se_siguen_consultando()
     {
         $paciente = $this->usuario('Usuario');

@@ -350,6 +350,63 @@ class Archivos
     }
 
     /**
+     * Abre un archivo de S3 en el navegador. Quien llama ya verificó el permiso.
+     *
+     * Con ARCHIVOS_VER_DIRECTO_S3=true (por defecto) redirige a un enlace temporal firmado de
+     * S3: el navegador descarga el documento directamente de Amazon, no a través del
+     * servidor. El enlace vence en ARCHIVOS_MINUTOS_URL_DOCUMENTOS minutos; el bucket sigue
+     * privado y la ruta del aplicativo (/documento/ver/...) es la que se comparte.
+     * Con false, el servidor descarga el archivo de S3 y lo transmite (respuesta()).
+     *
+     * @param string $disposicion 'inline' para verlo en el navegador o 'attachment' para descargarlo
+     */
+    public static function abrir(string $ruta, string $disposicion = 'inline')
+    {
+        $adaptador = filter_var(config('archivos.ver_directo_s3', true), FILTER_VALIDATE_BOOLEAN)
+            ? self::adaptadorS3()
+            : null;
+        if ($adaptador === null) {
+            // Transmitido por el servidor (o disco de pruebas, que no firma enlaces).
+            return self::respuesta($ruta, $disposicion);
+        }
+
+        $clave = self::claveS3($ruta);
+        $cliente = $adaptador->getClient();
+        $destino = ['Bucket' => $adaptador->getBucket(), 'Key' => $adaptador->applyPathPrefix($clave)];
+
+        // Se consulta el objeto antes de firmar: si no existe se responde 404 aquí (y no con el
+        // XML de error de Amazon), y se obtienen su tipo y su nombre original.
+        try {
+            $objeto = $cliente->headObject($destino);
+        } catch (\Aws\Exception\AwsException $e) {
+            if ($e->getStatusCode() === 404 || in_array($e->getAwsErrorCode(), ['NoSuchKey', 'NotFound'], true)) {
+                abort(404, 'Documento no encontrado');
+            }
+            Log::error('No se pudo consultar un archivo de S3', self::describirError($e) + ['clave' => $clave]);
+            abort(503, 'No fue posible consultar el documento en este momento. Intente de nuevo.');
+        }
+
+        $tipo = $objeto['ContentType'] ?: 'application/octet-stream';
+        $nombre = self::nombreOriginal($objeto['Metadata'] ?? [], $clave);
+        $minutos = max(1, (int) config('archivos.minutos_url_documentos', 15));
+
+        // S3 devuelve el archivo con estas cabeceras: mismo tipo, nombre y política de caché
+        // que cuando lo transmitía el servidor.
+        $comando = $cliente->getCommand('GetObject', $destino + [
+            'ResponseContentType'        => $tipo,
+            'ResponseContentDisposition' => HeaderUtils::makeDisposition(
+                self::disposicionPara($tipo, $disposicion),
+                $nombre,
+                self::nombreSeguro($nombre)
+            ),
+            'ResponseCacheControl'       => 'private, no-store',
+        ]);
+        $url = (string) $cliente->createPresignedRequest($comando, '+' . $minutos . ' minutes')->getUri();
+
+        return redirect()->away($url, 302, ['Cache-Control' => 'private, no-store']);
+    }
+
+    /**
      * Respuesta HTTP con un archivo de S3 (lo transmite el servidor: el bucket sigue privado
      * y la dirección del documento no sale del aplicativo).
      *

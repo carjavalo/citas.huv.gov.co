@@ -40,8 +40,15 @@ Todo lo que guarda, muestra, adjunta a un correo o borra un archivo pasa por
 enlaces "Ver" de las solicitudes, el correo de la cita, el reenvío de citaciones, la descarga
 en obstetricia y las campañas funcionan igual con archivos viejos y nuevos.
 
-* El bucket es **privado**. Los documentos de las solicitudes los transmite el aplicativo
-  (`/documento/ver/...`): la dirección de S3 nunca llega al navegador.
+* El bucket es **privado**. Los enlaces "Ver" de las solicitudes siguen siendo del aplicativo
+  (`https://citas.huv.gov.co/documento/ver/...`): el aplicativo revisa quién lo pide y, si un
+  documento nuevo (`s3:`) se puede ver, **redirige a un enlace temporal firmado de S3**
+  (`https://{bucket}.s3.amazonaws.com/citas.huv.gov.co/solicitudes/...`), y el navegador abre
+  el documento directamente desde Amazon. Ese enlace vence en `ARCHIVOS_MINUTOS_URL_DOCUMENTOS`
+  minutos (15 por defecto); si vence, se vuelve a pulsar "Ver". Los documentos anteriores (sin
+  `s3:`) se siguen sirviendo desde el disco del servidor, como siempre.
+  Con `ARCHIVOS_VER_DIRECTO_S3=false` el servidor descarga el documento de S3 y lo transmite
+  (la dirección de S3 no llega al navegador; útil si una red bloquea `*.amazonaws.com`).
 * Las campañas (que se ven en la página de ingreso) usan `/campanas/archivo/{id}/{tipo}`, que
   redirige a un enlace temporal de S3 (válido `ARCHIVOS_MINUTOS_URL` minutos).
 
@@ -81,6 +88,8 @@ AWS_USE_PATH_STYLE_ENDPOINT=false
 ARCHIVOS_DISCO=s3                # s3 (normal) | local (solo emergencia)
 ARCHIVOS_RESPALDO_LOCAL=true     # si S3 falla, guardar en el disco del servidor
 ARCHIVOS_MINUTOS_URL=60
+ARCHIVOS_VER_DIRECTO_S3=true     # "Ver" abre el documento directo desde S3
+ARCHIVOS_MINUTOS_URL_DOCUMENTOS=15
 ```
 
 * **No cambiar `AWS_ROOT` después de empezar a usar S3**: las rutas se guardan relativas a esa

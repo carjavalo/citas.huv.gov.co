@@ -26,6 +26,14 @@ return [
     // La causa queda en storage/logs/laravel.log. false = mostrar el error y no guardar nada.
     'respaldo_local' => env('ARCHIVOS_RESPALDO_LOCAL', true),
 
+    // Documentos de las solicitudes (/documento/ver/...): true = el aplicativo verifica el
+    // permiso y redirige a un enlace temporal de S3, y el navegador abre el documento
+    // directamente desde Amazon. false = el servidor lo descarga de S3 y lo transmite.
+    'ver_directo_s3' => env('ARCHIVOS_VER_DIRECTO_S3', true),
+
+    // Minutos de validez de ese enlace temporal. Si vence, se vuelve a pulsar "Ver".
+    'minutos_url_documentos' => (int) env('ARCHIVOS_MINUTOS_URL_DOCUMENTOS', 15),
+
     // Minutos de validez de los enlaces temporales de S3 con que se muestran
     // las imágenes, videos y PDF de las campañas.
     'minutos_url_temporal' => (int) env('ARCHIVOS_MINUTOS_URL', 60),
