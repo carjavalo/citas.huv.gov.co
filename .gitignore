@@ -4,7 +4,6 @@
 /public/Documentos
 /storage/*.key
 /storage/obstetricia/*
-/vendor
 .jsro
 .env
 .env.backup
@@ -20,7 +19,6 @@ yarn-error.log
 /storage/framework/cache/*
 /storage/framework/sessions/*
 /storage/framework/views/*
-/vendor/
 /node_modules/
 /storage/logs/laravel.logc
 .env
@@ -35,7 +33,6 @@ AUX
 
 # Large database exports
 database/data_export.json
-/vendor
 /node_modules
 /storage/*.key
 /storage/app/*
