@@ -106,11 +106,11 @@ class Archivos
      * Con ARCHIVOS_DISCO=s3 lo sube a S3 en "$carpeta/$nombre" y devuelve "s3:$carpeta/$nombre".
      * Con ARCHIVOS_DISCO=local lo guarda como antes en $discoLocal, en $carpetaLocal (o $carpeta).
      *
-     * Respaldo (ARCHIVOS_RESPALDO_LOCAL=true, el valor por defecto): si S3 falla, el archivo se
-     * guarda en el disco como con ARCHIVOS_DISCO=local, para que el usuario no pierda su
-     * solicitud. La causa queda en el log ("S3 falló: el archivo se guardó en el disco del
-     * servidor") y, durante un minuto, los siguientes archivos van directo al disco sin volver a
-     * esperar a S3.
+     * Por defecto los archivos nuevos van SOLO a S3: si S3 falla se lanza ErrorAlmacenamiento.
+     * Respaldo de emergencia (ARCHIVOS_RESPALDO_LOCAL=true): si S3 falla, el archivo se guarda
+     * en el disco como con ARCHIVOS_DISCO=local. La causa queda en el log ("S3 falló: el archivo
+     * se guardó en el disco del servidor") y, durante un minuto, los siguientes archivos van
+     * directo al disco sin volver a esperar a S3.
      *
      * @throws ErrorAlmacenamiento si no se pudo guardar: quien llama no debe registrar la ruta.
      */
@@ -160,10 +160,10 @@ class Archivos
         return $ruta;
     }
 
-    /** ¿Si S3 falla se guarda en el disco del servidor? (ARCHIVOS_RESPALDO_LOCAL, por defecto sí) */
+    /** ¿Si S3 falla se guarda en el disco del servidor? (ARCHIVOS_RESPALDO_LOCAL, por defecto no) */
     public static function respaldoLocalActivo(): bool
     {
-        return filter_var(config('archivos.respaldo_local', true), FILTER_VALIDATE_BOOLEAN);
+        return filter_var(config('archivos.respaldo_local', false), FILTER_VALIDATE_BOOLEAN);
     }
 
     /** Guarda en el disco del servidor, como antes de S3. Devuelve la ruta relativa al disco. */

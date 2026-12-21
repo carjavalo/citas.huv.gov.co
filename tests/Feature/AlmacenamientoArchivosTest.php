@@ -479,9 +479,11 @@ class AlmacenamientoArchivosTest extends TestCase
     }
 
     /** @test */
-    public function sin_respaldo_si_aws_rechaza_la_subida_el_paciente_ve_un_codigo_y_el_log_dice_la_causa()
+    public function por_defecto_si_aws_rechaza_la_subida_no_se_guarda_en_el_disco_y_el_paciente_ve_un_codigo()
     {
-        config(['archivos.respaldo_local' => false]);
+        // Sin tocar la configuración: las solicitudes nuevas van solo a S3.
+        $this->assertFalse(Archivos::respaldoLocalActivo());
+        Storage::fake('upload');
         $mock = new MockHandler();
         $mock->append(function (CommandInterface $cmd) {
             return new \Aws\S3\Exception\S3Exception('Access Denied', $cmd, [
@@ -519,6 +521,8 @@ class AlmacenamientoArchivosTest extends TestCase
         $this->assertSame('AccessDenied', $registros['No se pudo subir un archivo a S3']['codigo']);
         $this->assertSame(403, $registros['No se pudo subir un archivo a S3']['http']);
         $this->assertSame(0, solicitudes::where('pacid', $paciente->id)->count());
+        $this->assertSame([], Storage::disk('upload')->allFiles());
+        $this->assertArrayNotHasKey('S3 falló: el archivo se guardó en el disco del servidor', $registros);
     }
 
     /** @test */
@@ -537,8 +541,9 @@ class AlmacenamientoArchivosTest extends TestCase
     }
 
     /** @test */
-    public function si_aws_rechaza_la_subida_la_solicitud_se_crea_con_los_documentos_en_el_disco()
+    public function con_respaldo_de_emergencia_si_aws_rechaza_la_subida_la_solicitud_se_crea_con_los_documentos_en_el_disco()
     {
+        config(['archivos.respaldo_local' => true]);
         Storage::fake('upload');
         $llamadasAS3 = 0;
         $mock = new MockHandler();
@@ -592,8 +597,9 @@ class AlmacenamientoArchivosTest extends TestCase
     }
 
     /** @test */
-    public function si_el_servidor_no_tiene_el_paquete_de_s3_la_solicitud_se_crea_con_los_documentos_en_el_disco()
+    public function con_respaldo_de_emergencia_sin_el_paquete_de_s3_la_solicitud_se_crea_con_los_documentos_en_el_disco()
     {
+        config(['archivos.respaldo_local' => true]);
         Storage::fake('upload');
         // Simula un servidor sin el paquete de S3: crear el disco lanza un error.
         Storage::forgetDisk('s3');

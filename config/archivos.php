@@ -21,10 +21,11 @@ return [
     // los archivos nuevos vuelven a guardarse en el disco del servidor).
     'disco_nuevos' => env('ARCHIVOS_DISCO', 's3'),
 
-    // Si S3 falla al guardar un archivo (sin conexión, llaves, permisos...), se guarda en el
-    // disco del servidor, en la carpeta de antes, para que el usuario no pierda su solicitud.
-    // La causa queda en storage/logs/laravel.log. false = mostrar el error y no guardar nada.
-    'respaldo_local' => env('ARCHIVOS_RESPALDO_LOCAL', true),
+    // false (normal): los archivos nuevos van SOLO a S3. Si S3 falla, no se guarda nada en el
+    // disco del servidor: el usuario ve el error con un código y reintenta (la causa queda en
+    // storage/logs/laravel.log). true (solo emergencia): si S3 falla, el archivo se guarda en
+    // el disco del servidor, en la carpeta de antes.
+    'respaldo_local' => env('ARCHIVOS_RESPALDO_LOCAL', false),
 
     // Documentos de las solicitudes (/documento/ver/...): true = el aplicativo verifica el
     // permiso y redirige a un enlace temporal de S3, y el navegador abre el documento

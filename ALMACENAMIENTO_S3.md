@@ -6,6 +6,12 @@ disco del servidor **no se mueven**: siguen allí y se siguen consultando igual 
 Así el disco deja de crecer y, a medida que las solicitudes viejas se atienden, todo queda
 trabajando sobre S3.
 
+**Regla:** las solicitudes de cita **nuevas** se guardan **solo en S3**, nunca en el disco del
+servidor. Las **anteriores** siguen en el disco para que los consultores las consulten y las
+atiendan; el certificado y los adjuntos que el consultor envía al agendar una de ellas sí van a
+S3 (carpeta de esa solicitud). Si S3 falla, la solicitud nueva no se crea: el paciente ve el
+error con un código y reintenta.
+
 ## Qué se guarda en S3
 
 | Dónde se adjunta | Antes (disco del servidor) | Ahora (S3, dentro de `citas.huv.gov.co/`) |
@@ -68,9 +74,7 @@ en obstetricia y las campañas funcionan igual con archivos viejos y nuevos.
 
 * Obstetricia: el "adjunto adicional" se guardaba en el campo de la historia clínica y la
   reemplazaba. Ahora cada documento queda en su campo.
-* Si S3 falla, el archivo se guarda en el disco del servidor (ver "Respaldo en disco") y el
-  usuario no pierde su solicitud.
-* Si un archivo no se puede guardar ni en S3 ni en el disco, la solicitud no queda registrada
+* Si un archivo no se puede guardar en S3, la solicitud no queda registrada
   a medias: se borran los archivos ya subidos y la solicitud, y el usuario ve el error para
   reintentar. Lo mismo al agendar una cita y en campañas.
 * Al editar una campaña, el archivo anterior se borra solo cuando el nuevo ya quedó guardado.
@@ -86,7 +90,7 @@ AWS_BUCKET=...                   # nombre del bucket
 AWS_ROOT=citas.huv.gov.co        # carpeta del aplicativo dentro del bucket
 AWS_USE_PATH_STYLE_ENDPOINT=false
 ARCHIVOS_DISCO=s3                # s3 (normal) | local (solo emergencia)
-ARCHIVOS_RESPALDO_LOCAL=true     # si S3 falla, guardar en el disco del servidor
+ARCHIVOS_RESPALDO_LOCAL=false    # true solo en emergencia: si S3 falla, guardar en el disco
 ARCHIVOS_MINUTOS_URL=60
 ARCHIVOS_VER_DIRECTO_S3=true     # "Ver" abre el documento directo desde S3
 ARCHIVOS_MINUTOS_URL_DOCUMENTOS=15
@@ -138,9 +142,11 @@ falla, muestra el código de AWS y qué revisar.
 `queue:restart` hace que el proceso que envía los correos tome el código nuevo. Si el servidor
 usa OPcache, reinicie también Apache / PHP-FPM después de copiar el código nuevo.
 
-## Respaldo en disco (si S3 falla)
+## Respaldo en disco (solo emergencia, desactivado)
 
-Con `ARCHIVOS_RESPALDO_LOCAL=true` (el valor por defecto), si S3 no acepta un archivo (sin
+Por defecto (`ARCHIVOS_RESPALDO_LOCAL=false`) los archivos nuevos van **solo a S3**. Solo si se
+pone `ARCHIVOS_RESPALDO_LOCAL=true` en el `.env` (p. ej. mientras se corrige una falla de S3 y no
+se quiere frenar a los pacientes), cuando S3 no acepta un archivo (sin
 conexión, llaves, permisos, paquete no instalado...), el archivo se guarda en el disco del
 servidor, en la misma carpeta que con `ARCHIVOS_DISCO=local`, y la solicitud se crea normalmente.
 Esos archivos se consultan como los anteriores (su ruta no lleva `s3:`).
@@ -151,7 +157,7 @@ Esos archivos se consultan como los anteriores (su ruta no lleva `s3:`).
 * Tras un fallo de S3, durante un minuto los siguientes archivos van directo al disco, sin
   esperar otra vez a Amazon (así una solicitud con varios documentos no agota el tiempo de PHP).
 * `php artisan archivos:probar-s3` prueba S3 **sin** respaldo: si dice OK, S3 funciona.
-* Para que el usuario vea el error en vez de guardar en el disco: `ARCHIVOS_RESPALDO_LOCAL=false`.
+* Al resolver la falla, vuelva a `ARCHIVOS_RESPALDO_LOCAL=false` y ejecute `php artisan config:clear`.
 
 Para encontrar los archivos que se fueron al disco:
 
@@ -162,8 +168,8 @@ grep "S3 falló" storage/logs/laravel.log                (Linux)
 
 ## Si una solicitud no se puede crear
 
-Solo pasa si el archivo no se pudo guardar ni en S3 ni en el disco del servidor (o con
-`ARCHIVOS_RESPALDO_LOCAL=false`). El paciente ve un mensaje con un código, por ejemplo:
+Pasa cuando un documento no se pudo guardar en S3. El paciente ve un mensaje con un código, por
+ejemplo:
 
     No fue posible guardar los documentos adjuntos. Por favor intente nuevamente en unos minutos. (Código: 124133-K7QZ)
 
