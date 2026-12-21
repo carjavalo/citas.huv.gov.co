@@ -120,8 +120,14 @@ class ProbarS3 extends Command
             }
         }
 
+        if (PHP_VERSION_ID < 80100) {
+            $this->error('  PHP ' . PHP_VERSION . ': el paquete aws/aws-sdk-php de composer.lock necesita PHP 8.1 o superior.');
+            $bien = false;
+        }
+
         if (!class_exists(\Aws\S3\S3Client::class) || !class_exists(\League\Flysystem\AwsS3v3\AwsS3Adapter::class)) {
-            $this->error('  Falta el paquete league/flysystem-aws-s3-v3: ejecute composer install.');
+            $this->error('  Falta el paquete de S3 (league/flysystem-aws-s3-v3 y aws/aws-sdk-php). En la carpeta del proyecto ejecute:');
+            $this->error('    composer install --no-dev --optimize-autoloader');
             $bien = false;
         }
 

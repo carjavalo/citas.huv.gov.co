@@ -443,6 +443,31 @@ class AlmacenamientoArchivosTest extends TestCase
         $this->assertSame('SIN_CONEXION', Archivos::describirError(new \RuntimeException('cURL error 28: Connection timed out after 15001 milliseconds'))['codigo']);
         $this->assertSame('SIN_CREDENCIALES', Archivos::describirError(new \Aws\Exception\CredentialsException('Error retrieving credentials'))['codigo']);
         $this->assertNotSame('', Archivos::pistaPara('CERTIFICADO_SSL'));
+        $this->assertSame('FALTA_PAQUETE_S3', Archivos::describirError(
+            new \Error('Class "League\Flysystem\AwsS3v3\AwsS3Adapter" not found'))['codigo']);
+        $this->assertSame('FALTA_PAQUETE_S3', Archivos::describirError(
+            new \Error('Class "Aws\S3\S3Client" not found'))['codigo']);
+        $this->assertStringContainsString('composer install', Archivos::pistaPara('FALTA_PAQUETE_S3'));
+    }
+
+    /** @test */
+    public function si_el_disco_s3_no_se_puede_crear_el_paciente_ve_que_fallaron_los_documentos()
+    {
+        // Simula un servidor sin el paquete de S3: crear el disco lanza un error.
+        Storage::forgetDisk('s3');
+        config(['filesystems.disks.s3.driver' => 'no-instalado']);
+
+        $paciente = $this->usuario('Usuario');
+        $prueba = Livewire::actingAs($paciente)->test(Solicitar::class)
+            ->set('espec', '99')
+            ->set('historia', $this->pdf('h.pdf'))
+            ->set('ordenMedica', $this->pdf('o.pdf'))
+            ->set('pacdocid', $this->pdf('d.pdf'))
+            ->call('agendar');
+
+        $alerta = collect($prueba->payload['effects']['emits'])->firstWhere('event', 'alertError')['params'][0];
+        $this->assertStringStartsWith('No fue posible guardar los documentos adjuntos.', $alerta);
+        $this->assertSame(0, solicitudes::where('pacid', $paciente->id)->count());
     }
 
     /** @test */

@@ -95,6 +95,22 @@ ARCHIVOS_MINUTOS_URL=60
   guarden otra vez en el disco, en las carpetas de antes. Los que ya están en S3 siguen
   necesitando S3 para verse.
 
+### Instalar en el servidor
+
+La carpeta `vendor` no está en git: al subir el código, el paquete de S3 no llega solo. En el
+servidor, en la carpeta del proyecto:
+
+```
+php -v                                         # debe ser 8.1 o superior
+cp -r vendor vendor_respaldo                   # respaldo, por si hay que volver atrás
+composer install --no-dev --optimize-autoloader
+```
+
+`composer install` deja `vendor` igual a `composer.lock` (las mismas versiones con que se probó).
+El paquete `aws/aws-sdk-php` de ese archivo necesita PHP 8.1 o superior, también en el PHP que usa
+el sitio web (en cPanel: *MultiPHP Manager*). Sin el paquete, `archivos:probar-s3` dice
+`Falta el paquete de S3` y el log de las solicitudes muestra el código `FALTA_PAQUETE_S3`.
+
 ### Después de editar el .env
 
 ```
@@ -122,6 +138,7 @@ AWS (`codigo`), que dice la causa:
 
 | Código | Qué revisar |
 |---|---|
+| `FALTA_PAQUETE_S3` | El servidor no tiene el paquete de S3: `composer install --no-dev --optimize-autoloader` (ver "Instalar en el servidor") |
 | `AccessDenied` | Permisos del usuario de AWS sobre la carpeta, o una condición de la política del bucket |
 | `InvalidAccessKeyId` / `SignatureDoesNotMatch` | Llaves del `.env` (espacios, comillas, llave desactivada) |
 | `NoSuchBucket` | `AWS_BUCKET` |

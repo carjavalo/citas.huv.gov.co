@@ -135,7 +135,13 @@ class Archivos
         $tipo = $tipo ?: 'application/octet-stream';
         $metadatos = self::limpiarMetadatos($metadatos + ['nombre-original' => $archivo->getClientOriginalName()]);
 
-        $adaptador = self::adaptadorS3();
+        try {
+            $adaptador = self::adaptadorS3();
+        } catch (\Throwable $e) {
+            // P. ej. el servidor no tiene instalado el paquete de S3 (composer install).
+            Log::error('S3 no está disponible en este servidor', self::describirError($e) + ['clave' => $clave]);
+            throw new ErrorAlmacenamiento('S3 no está disponible: ' . self::describirError($e)['codigo'], 0, $e);
+        }
         if ($adaptador === null) {
             // Disco de pruebas (Storage::fake) u otro controlador distinto de S3.
             if (Storage::disk(self::DISCO_S3)->putFileAs($carpeta, $archivo, $nombre) === false) {
@@ -412,7 +418,9 @@ class Archivos
         }
 
         if (!$codigo) {
-            if (preg_match('/cURL error 60|SSL certificate|certificate verify|unable to get local issuer/i', $mensaje)) {
+            if (preg_match('/Class "?\\\\?(League\\\\Flysystem\\\\AwsS3v3|Aws\\\\)[^"]*"? not found/i', $mensaje)) {
+                $codigo = 'FALTA_PAQUETE_S3';
+            } elseif (preg_match('/cURL error 60|SSL certificate|certificate verify|unable to get local issuer/i', $mensaje)) {
                 $codigo = 'CERTIFICADO_SSL';
             } elseif (preg_match('/cURL error (6|7|28|35|52|56)\b|Could not resolve|timed out|Connection refused/i', $mensaje)) {
                 $codigo = 'SIN_CONEXION';
@@ -446,6 +454,7 @@ class Archivos
             'RequestTimeTooSkewed'         => 'La hora del servidor está desfasada: sincronícela (NTP).',
             'CERTIFICADO_SSL'              => 'El PHP del servidor no tiene certificados raíz. Configure curl.cainfo y openssl.cafile en el php.ini que usa el sitio web, o ponga en el .env AWS_CA_BUNDLE=ruta\\a\\cacert.pem.',
             'SIN_CONEXION'                 => 'El servidor no logra conectarse a Amazon: revise DNS y firewall (salida HTTPS, puerto 443, a *.amazonaws.com). Si sale a internet por un proxy, póngalo en el .env: AWS_PROXY=http://servidor:puerto',
+            'FALTA_PAQUETE_S3'             => 'El servidor no tiene instalado el paquete de S3 (league/flysystem-aws-s3-v3 y aws/aws-sdk-php, que necesita PHP 8.1 o superior). En la carpeta del proyecto ejecute: composer install --no-dev --optimize-autoloader',
             'SIN_CREDENCIALES'             => 'Faltan AWS_ACCESS_KEY_ID y AWS_SECRET_ACCESS_KEY, o la configuración está en caché: ejecute php artisan config:clear.',
         ];
 
