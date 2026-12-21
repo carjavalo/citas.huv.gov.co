@@ -4,6 +4,7 @@ namespace App\Http\Livewire\Campanas;
 
 use App\Models\Campana;
 use App\Models\ConfiguracionSistema;
+use App\Support\Archivos;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
@@ -226,25 +227,29 @@ class Consulta extends Component
             'user_id' => Auth::id(),
         ];
 
-        // Procesar imagen
-        if ($this->imagen) {
-            $imagenPath = $this->imagen->store('campanas/imagenes', 'public');
-            $data['imagen'] = $imagenPath;
-        }
+        // Procesar imagen, video y PDF (se guardan en S3; ver guardarArchivo())
+        $subidos = [];
+        try {
+            if ($this->imagen) {
+                $data['imagen'] = $subidos[] = $this->guardarArchivo($this->imagen, 'imagenes');
+            }
+            if ($this->video) {
+                $data['video'] = $subidos[] = $this->guardarArchivo($this->video, 'videos');
+            }
+            if ($this->archivo_pdf) {
+                $data['archivo_pdf'] = $subidos[] = $this->guardarArchivo($this->archivo_pdf, 'pdfs');
+            }
 
-        // Procesar video
-        if ($this->video) {
-            $videoPath = $this->video->store('campanas/videos', 'public');
-            $data['video'] = $videoPath;
+            Campana::create($data);
+        } catch (\Throwable $e) {
+            // Si algo falla no queda la campaña a medias ni archivos sueltos
+            foreach ($subidos as $ruta) {
+                Archivos::eliminar($ruta, 'public');
+            }
+            \Log::error('No se pudo crear la campaña', ['error' => $e->getMessage()]);
+            session()->flash('error', 'No se pudieron guardar los archivos de la campaña. Intente nuevamente.');
+            return;
         }
-
-        // Procesar PDF
-        if ($this->archivo_pdf) {
-            $pdfPath = $this->archivo_pdf->store('campanas/pdfs', 'public');
-            $data['archivo_pdf'] = $pdfPath;
-        }
-
-        Campana::create($data);
 
         $this->cerrarModal();
         session()->flash('message', 'Campaña creada exitosamente.');
@@ -269,40 +274,55 @@ class Consulta extends Component
             'tamano_texto' => $this->tamano_texto,
         ];
 
-        // Procesar imagen
-        if ($this->imagen) {
-            // Eliminar imagen anterior
-            if ($campana->imagen) {
-                Storage::disk('public')->delete($campana->imagen);
+        // Procesar imagen, video y PDF: primero se guarda el archivo nuevo (en S3) y solo
+        // cuando la campaña quedó actualizada se borra el anterior (en S3 o en el disco).
+        $nuevos = [];
+        $anteriores = [];
+        try {
+            foreach (['imagen' => 'imagenes', 'video' => 'videos', 'archivo_pdf' => 'pdfs'] as $campo => $tipo) {
+                if ($this->{$campo}) {
+                    $data[$campo] = $nuevos[] = $this->guardarArchivo($this->{$campo}, $tipo);
+                    if ($campana->{$campo}) {
+                        $anteriores[] = $campana->{$campo};
+                    }
+                }
             }
-            $imagenPath = $this->imagen->store('campanas/imagenes', 'public');
-            $data['imagen'] = $imagenPath;
+
+            $campana->update($data);
+        } catch (\Throwable $e) {
+            foreach ($nuevos as $ruta) {
+                Archivos::eliminar($ruta, 'public');
+            }
+            \Log::error('No se pudo actualizar la campaña', ['campana_id' => $campana->id, 'error' => $e->getMessage()]);
+            session()->flash('error', 'No se pudieron guardar los archivos de la campaña. Intente nuevamente.');
+            return;
         }
 
-        // Procesar video
-        if ($this->video) {
-            // Eliminar video anterior
-            if ($campana->video) {
-                Storage::disk('public')->delete($campana->video);
-            }
-            $videoPath = $this->video->store('campanas/videos', 'public');
-            $data['video'] = $videoPath;
+        foreach ($anteriores as $ruta) {
+            Archivos::eliminar($ruta, 'public');
         }
-
-        // Procesar PDF
-        if ($this->archivo_pdf) {
-            // Eliminar PDF anterior
-            if ($campana->archivo_pdf) {
-                Storage::disk('public')->delete($campana->archivo_pdf);
-            }
-            $pdfPath = $this->archivo_pdf->store('campanas/pdfs', 'public');
-            $data['archivo_pdf'] = $pdfPath;
-        }
-
-        $campana->update($data);
 
         $this->cerrarModal();
         session()->flash('message', 'Campaña actualizada exitosamente.');
+    }
+
+    /**
+     * Guarda un archivo de campaña y devuelve la ruta para la base de datos.
+     * En S3: campanas/{documento de quien lo sube}/{imagenes|videos|pdfs}/{nombre aleatorio}.
+     * Con ARCHIVOS_DISCO=local: storage/app/public/campanas/{tipo}/, como antes.
+     */
+    private function guardarArchivo($archivo, string $tipo): string
+    {
+        $usuario = Auth::user();
+
+        return Archivos::guardar(
+            $archivo,
+            'campanas/' . Archivos::carpetaUsuario($usuario) . '/' . $tipo,
+            $archivo->hashName(),
+            Archivos::metadatosDe($usuario, ['tipo-documento' => 'CAMPANA_' . strtoupper($tipo)]),
+            'public',
+            'campanas/' . $tipo
+        );
     }
 
     public function confirmarEliminar($id)
@@ -315,15 +335,11 @@ class Consulta extends Component
     {
         $campana = Campana::findOrFail($this->campana_id);
         
-        // Eliminar archivos asociados
-        if ($campana->imagen) {
-            Storage::disk('public')->delete($campana->imagen);
-        }
-        if ($campana->video) {
-            Storage::disk('public')->delete($campana->video);
-        }
-        if ($campana->archivo_pdf) {
-            Storage::disk('public')->delete($campana->archivo_pdf);
+        // Eliminar archivos asociados (en S3 o en el disco "public")
+        foreach ([$campana->imagen, $campana->video, $campana->archivo_pdf] as $ruta) {
+            if ($ruta) {
+                Archivos::eliminar($ruta, 'public');
+            }
         }
 
         $campana->delete();

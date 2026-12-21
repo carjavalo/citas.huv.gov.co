@@ -1,0 +1,124 @@
+# Almacenamiento de archivos en Amazon S3
+
+Desde este cambio, **todo archivo que un usuario adjunta** en el aplicativo se guarda en
+Amazon S3, en la carpeta `citas.huv.gov.co` del bucket. Los archivos que ya estaban en el
+disco del servidor **no se mueven**: siguen allí y se siguen consultando igual que antes.
+Así el disco deja de crecer y, a medida que las solicitudes viejas se atienden, todo queda
+trabajando sobre S3.
+
+## Qué se guarda en S3
+
+| Dónde se adjunta | Antes (disco del servidor) | Ahora (S3, dentro de `citas.huv.gov.co/`) |
+|---|---|---|
+| Solicitar cita (historia, orden, documento, autorización, soporte patología) | `public/Documentos/usuario{id}/solicitud_{id}/` | `solicitudes/{documento del paciente}/solicitud_{id}/HC_…, OM_…, DI_…, AU_…, SP_…` |
+| Agendar cita: certificado y adjuntos que envía el personal | `public/Documentos/usuario{id}/solicitud_{solnum}/` | la misma carpeta de la solicitud: `CERT_…`, `ADJ1_…`, `ADJ2_…` |
+| Campañas (imagen, video, PDF) | `storage/app/public/campanas/` | `campanas/{documento de quien la sube}/{imagenes\|videos\|pdfs}/` |
+| Obstetricia (documento, historia, adjunto adicional) | `storage/obstetricia/solicitud/` | `obstetricia/{documento de quien la registra}/solicitud_{id}/` |
+| Obstetricia: archivos con que se responde | `storage/obstetricia/files_telemedicina/` | `obstetricia/{documento de quien responde}/telemedicina/solicitud_{id}/` |
+
+No van a S3 los Excel de *Mensajes masivos* e *Importar usuarios*: se procesan al momento y
+no se guardan. Tampoco los archivos temporales de Livewire mientras el usuario sube un archivo.
+
+### Cómo se identifica cada archivo
+
+* **Quién lo subió:** la carpeta lleva el número de documento del usuario (del paciente en
+  las solicitudes de cita), y cada archivo tiene metadatos en S3 (*Propiedades → Metadatos*):
+  `subido-por-id`, `subido-por-documento`, `subido-el`, `solicitud-id`, `solicitud-numero`,
+  `paciente-documento`, `tipo-documento` y `nombre-original` (codificado para URL).
+* **A qué solicitud pertenece:** la carpeta usa el **id** de la solicitud, que es único y nunca
+  se repite. Así un documento no puede quedar en la carpeta de otra solicitud.
+
+## Cómo convive lo nuevo con lo anterior
+
+En la base de datos, las rutas de S3 llevan el prefijo `s3:` y las del disco no:
+
+    s3:solicitudes/1144000111/solicitud_8812/HC_historia.pdf   → en S3
+    Documentos/usuario58316/solicitud_3/HC_historia.pdf          → en el disco, como siempre
+
+Todo lo que guarda, muestra, adjunta a un correo o borra un archivo pasa por
+`app/Support/Archivos.php`, que decide por el prefijo dónde está cada uno. Por eso los
+enlaces "Ver" de las solicitudes, el correo de la cita, el reenvío de citaciones, la descarga
+en obstetricia y las campañas funcionan igual con archivos viejos y nuevos.
+
+* El bucket es **privado**. Los documentos de las solicitudes los transmite el aplicativo
+  (`/documento/ver/...`): la dirección de S3 nunca llega al navegador.
+* Las campañas (que se ven en la página de ingreso) usan `/campanas/archivo/{id}/{tipo}`, que
+  redirige a un enlace temporal de S3 (válido `ARCHIVOS_MINUTOS_URL` minutos).
+
+## Cambios de seguridad incluidos
+
+* Un documento de una solicitud de cita (viejo o nuevo) solo lo puede ver el paciente al que
+  pertenece o un usuario con el permiso `citas.consulta.solicitudes` (consultores,
+  coordinadores, administradores, Super Admin). Antes lo podía abrir cualquier usuario con
+  sesión que tuviera el enlace.
+* Un documento de S3 solo se entrega si está registrado en la solicitud que indica su ruta.
+* Obstetricia: la descarga solo entrega archivos registrados en una solicitud (antes aceptaba
+  cualquier ruta enviada desde el navegador), y a un usuario de hospital solo los de su hospital.
+* Se quitaron las rutas públicas de prueba `/prueba-s3` (listaba el bucket) y `/prueba`
+  (devolvía todas las solicitudes sin pedir ingreso).
+
+## Errores corregidos de paso
+
+* Obstetricia: el "adjunto adicional" se guardaba en el campo de la historia clínica y la
+  reemplazaba. Ahora cada documento queda en su campo.
+* Si un archivo no se puede guardar (p. ej. S3 no responde), la solicitud no queda registrada
+  a medias: se borran los archivos ya subidos y la solicitud, y el usuario ve el error para
+  reintentar. Lo mismo al agendar una cita y en campañas.
+* Al editar una campaña, el archivo anterior se borra solo cuando el nuevo ya quedó guardado.
+
+## Configuración (.env)
+
+```
+FILESYSTEM_DRIVER=local          # se deja así
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+AWS_DEFAULT_REGION=us-east-1     # región del bucket
+AWS_BUCKET=...                   # nombre del bucket
+AWS_ROOT=citas.huv.gov.co        # carpeta del aplicativo dentro del bucket
+AWS_USE_PATH_STYLE_ENDPOINT=false
+ARCHIVOS_DISCO=s3                # s3 (normal) | local (solo emergencia)
+ARCHIVOS_MINUTOS_URL=60
+```
+
+* **No cambiar `AWS_ROOT` después de empezar a usar S3**: las rutas se guardan relativas a esa
+  carpeta.
+* **No poner `FILESYSTEM_DRIVER=s3`**: Livewire guarda en el disco por defecto los archivos
+  temporales de cada subida, y esos deben quedar en el servidor.
+* Si `citas.huv.gov.co` fuera el nombre del bucket y no una carpeta: `AWS_BUCKET=citas.huv.gov.co`,
+  `AWS_ROOT=` vacío y `AWS_USE_PATH_STYLE_ENDPOINT=true` (por los puntos en el nombre).
+* El usuario de AWS necesita, sobre `citas.huv.gov.co/*` del bucket: `s3:PutObject`,
+  `s3:GetObject`, `s3:DeleteObject` y `s3:ListBucket` (este último para borrar la carpeta de una
+  solicitud). No hace falta habilitar ACL ni acceso público: los archivos quedan privados.
+* **Emergencia:** si S3 deja de responder, `ARCHIVOS_DISCO=local` hace que los archivos nuevos se
+  guarden otra vez en el disco, en las carpetas de antes. Los que ya están en S3 siguen
+  necesitando S3 para verse.
+
+### Después de editar el .env
+
+```
+php artisan config:clear
+php artisan archivos:probar-s3
+php artisan queue:restart
+```
+
+`archivos:probar-s3` sube un archivo de prueba a `citas.huv.gov.co/pruebas/`, lo lee, genera un
+enlace temporal y lo borra. Si todo sale OK, el aplicativo ya guarda en S3.
+`queue:restart` hace que el proceso que envía los correos tome el código nuevo.
+
+## Pruebas automáticas
+
+`tests/Feature/AlmacenamientoArchivosTest.php` (S3 simulado, sin conexión a AWS; usa la base de
+datos del `.env` dentro de una transacción que se deshace):
+
+```
+php vendor/bin/phpunit tests/Feature/AlmacenamientoArchivosTest.php
+```
+
+Ojo: no correr toda la carpeta `tests/`. Las pruebas de Jetstream que traía el proyecto usan
+`RefreshDatabase` y **borran la base de datos** configurada en el `.env`.
+
+## Verificación de documentos
+
+`php artisan solicitudes:verificar-integridad` revisa que existan los documentos de todas las
+solicitudes, en S3 o en el disco. El script `verificar_integridad_solicitudes.php`, que corre
+tras cada solicitud nueva, omite los de S3.

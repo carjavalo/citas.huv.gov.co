@@ -97,10 +97,10 @@
                         <div class="relative rounded-lg overflow-hidden group shadow hover:shadow-md transition-shadow cursor-pointer flex-shrink-0" style="width: calc(33.333% - 0.67rem);">
                             @if($campana->video)
                                 <video class="w-full h-28 object-cover" autoplay muted loop playsinline>
-                                    <source src="{{ asset('storage/' . $campana->video) }}" type="video/mp4">
+                                    <source src="{{ $campana->video_url }}" type="video/mp4">
                                 </video>
                             @elseif($campana->imagen)
-                                <img alt="{{ $campana->titulo }}" class="w-full h-28 object-cover transform group-hover:scale-105 transition-transform duration-500" src="{{ asset('storage/' . $campana->imagen) }}"/>
+                                <img alt="{{ $campana->titulo }}" class="w-full h-28 object-cover transform group-hover:scale-105 transition-transform duration-500" src="{{ $campana->imagen_url }}"/>
                             @else
                                 <div class="w-full h-28 bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center">
                                     <svg class="w-12 h-12 text-white/50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -135,7 +135,7 @@
                                 @endif
                             </div>
                             @if($campana->archivo_pdf)
-                            <a href="{{ asset('storage/' . $campana->archivo_pdf) }}" target="_blank" class="absolute top-2 right-2 bg-red-500 text-white p-1 rounded-full hover:bg-red-600 transition-colors" title="Ver PDF">
+                            <a href="{{ $campana->pdf_url }}" target="_blank" class="absolute top-2 right-2 bg-red-500 text-white p-1 rounded-full hover:bg-red-600 transition-colors" title="Ver PDF">
                                 <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                                     <path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/>
                                 </svg>

@@ -40,11 +40,8 @@ use Illuminate\Support\Facades\Auth;
 |
 */
 
-Route::get('prueba-s3', function() {
-    $files = Storage::disk('s3')->files();
-
-    return $files;
-});
+// (Se quitaron las rutas públicas de prueba /prueba-s3, que listaba el bucket, y /prueba, que devolvía
+// todas las solicitudes sin pedir ingreso. La conexión con S3 se prueba con: php artisan archivos:probar-s3)
 
 Route::get('/registro', UsuariosRegistro::class)->name('registro');
 
@@ -60,14 +57,13 @@ Route::post('/citacion/{token}', [CitacionConfirmacionController::class, 'respon
 Route::get('/storage/{path}', [ArchivoPublicoController::class, 'mostrar'])
     ->where('path', '.*')->withoutMiddleware('web')->name('storage.publico');
 
+// Archivos de Campañas guardados en Amazon S3: redirige a un enlace temporal de S3.
+Route::get('/campanas/archivo/{campana}/{tipo}', [ArchivoPublicoController::class, 'campana'])
+    ->where(['campana' => '[0-9]+', 'tipo' => 'imagen|video|pdf'])
+    ->withoutMiddleware('web')->name('campanas.archivo');
+
 // Ruta para capturar accesos directos a /Documentos/* (URLs antiguas o directas)
 Route::get('/Documentos/{path}', [DocumentoController::class, 'verDirecto'])->where('path', '.*')->middleware(['auth:sanctum', 'verified']);
-
-Route::get('/prueba', function(){
-    $solicitudes = solicitudes::all();
-    return $solicitudes;
-    
-});
 
 
 Route::middleware(['auth:sanctum', 'verified'])->group(function () {

@@ -2,6 +2,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
+use App\Support\Archivos;
 use Illuminate\Support\Facades\DB;
 
 class VerificarSolicitudes extends Command
@@ -26,12 +27,12 @@ class VerificarSolicitudes extends Command
         }
         // Verificar documentos
         $solicitudes = DB::table('solicitudes')->get();
-        $docFields = ['certfdo_cita','pachis','pacdocid','pacauto','pacordmed'];
+        $docFields = ['certfdo_cita','pachis','pacdocid','pacauto','pacordmed','soporte_patologia'];
         foreach ($solicitudes as $sol) {
             foreach ($docFields as $field) {
                 if (!empty($sol->$field)) {
-                    $ruta = public_path($sol->$field);
-                    if (!file_exists($ruta)) {
+                    $ruta = $sol->$field; // "s3:..." (Amazon S3) o relativa a public/
+                    if (!Archivos::existe($ruta)) {
                         $errores[] = "Solicitud ID {$sol->id}: documento $field no encontrado en $ruta";
                     }
                 }

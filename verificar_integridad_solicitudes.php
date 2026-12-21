@@ -49,7 +49,9 @@ function verificarDocumentos() {
     foreach ($solicitudes as $sol) {
         $docFields = ['certfdo_cita','pachis','pacdocid','pacauto','pacordmed'];
         foreach ($docFields as $field) {
-            if (!empty($sol->$field)) {
+            // Los documentos en Amazon S3 (prefijo "s3:") no se revisan aquí: este script corre
+            // sin Laravel tras cada solicitud nueva. Se verifican con: php artisan solicitudes:verificar-integridad
+            if (!empty($sol->$field) && strncmp($sol->$field, 's3:', 3) !== 0) {
                 $ruta = 'public/' . $sol->$field;
                 if (!file_exists($ruta)) {
                     $errores[] = "Solicitud ID {$sol->id}: documento $field no encontrado en $ruta";

@@ -2,6 +2,7 @@
 
 namespace App\Mail;
 
+use App\Support\Archivos;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
@@ -14,10 +15,13 @@ use Illuminate\Queue\SerializesModels;
  * segundos dentro de la petición de Livewire y, si el servidor cortaba la
  * petición por timeout, la solicitud quedaba atascada en estado 'Procesando'.
  *
- * IMPORTANTE: $adjuntos son RUTAS ABSOLUTAS en disco, no objetos de subida.
+ * IMPORTANTE: $adjuntos son RUTAS de archivos ya guardados, no objetos de subida.
  * Un TemporaryUploadedFile de Livewire no sobrevive a la serialización del job
  * (y el archivo temporal se borra), por eso el componente guarda primero los
- * archivos y pasa las rutas ya definitivas.
+ * archivos y pasa las rutas ya definitivas: ['ruta' => ..., 'nombre' => ...]
+ * con la ruta tal como queda en la base de datos ("s3:..." si está en Amazon S3
+ * o relativa a public/). También se aceptan rutas absolutas (correos que ya
+ * estaban en cola antes del cambio a S3).
  */
 class DatosCita extends Mailable implements ShouldQueue
 {
@@ -31,11 +35,11 @@ class DatosCita extends Mailable implements ShouldQueue
 
     public $fecha, $hora, $ubicacion, $reserva, $paciente, $mensaje;
 
-    /** @var string[] Rutas absolutas de los archivos a adjuntar. */
+    /** @var array Archivos a adjuntar: ['ruta' => ..., 'nombre' => ...] o rutas absolutas. */
     public $adjuntos;
 
     /**
-     * @param  string[]  $adjuntos  Rutas absolutas de los PDF ya almacenados.
+     * @param  array  $adjuntos  Archivos ya almacenados (ver la descripción de la clase).
      */
     public function __construct($fecha, $hora, $ubicacion, array $adjuntos, $reserva, $paciente, $mensaje)
     {
@@ -54,10 +58,11 @@ class DatosCita extends Mailable implements ShouldQueue
             ->markdown('emails.datoscita');
 
         foreach ($this->adjuntos as $adjunto) {
-            // El worker corre con otro directorio de trabajo que Apache, así que
-            // solo se adjunta lo que exista realmente en la ruta indicada.
-            if (is_string($adjunto) && $adjunto !== '' && file_exists($adjunto)) {
-                $this->attach($adjunto);
+            // Solo se adjunta lo que exista realmente (en S3 o en el disco).
+            if (is_array($adjunto)) {
+                Archivos::adjuntar($this, $adjunto['ruta'] ?? null, $adjunto['nombre'] ?? null);
+            } else {
+                Archivos::adjuntar($this, $adjunto);
             }
         }
 

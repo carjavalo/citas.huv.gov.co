@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use App\Support\Archivos;
 use Illuminate\Database\Eloquent\Model;
 
 class Campana extends Model
@@ -77,17 +78,34 @@ class Campana extends Model
 
     public function getImagenUrlAttribute()
     {
-        if ($this->imagen) {
-            return asset('storage/' . $this->imagen);
-        }
-        return null;
+        return self::urlDe($this->imagen, $this->id, 'imagen');
+    }
+
+    public function getVideoUrlAttribute()
+    {
+        return self::urlDe($this->video, $this->id, 'video');
     }
 
     public function getPdfUrlAttribute()
     {
-        if ($this->archivo_pdf) {
-            return asset('storage/' . $this->archivo_pdf);
+        return self::urlDe($this->archivo_pdf, $this->id, 'pdf');
+    }
+
+    /**
+     * Dirección para mostrar un archivo de la campaña.
+     * - En S3 (campañas nuevas): la ruta campanas.archivo, que redirige a un enlace temporal de S3.
+     * - En el disco (campañas anteriores): /storage/..., como siempre.
+     *
+     * @param string $tipo imagen | video | pdf
+     */
+    public static function urlDe(?string $ruta, $campanaId, string $tipo): ?string
+    {
+        if (!$ruta) {
+            return null;
         }
-        return null;
+
+        return Archivos::esS3($ruta)
+            ? route('campanas.archivo', ['campana' => $campanaId, 'tipo' => $tipo])
+            : asset('storage/' . $ruta);
     }
 }

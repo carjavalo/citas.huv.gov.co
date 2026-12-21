@@ -27,6 +27,7 @@ use Illuminate\Support\{
 };
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\Storage;
+use App\Support\Archivos;
 
 class GodsonRequestComponent extends Component
 {
@@ -272,43 +273,75 @@ class SolicitudForm extends Component
         return $paciente;
     }
 
+    /**
+     * Registra la solicitud y luego guarda sus archivos en la carpeta de ESA solicitud
+     * (en S3: obstetricia/{documento de quien la registra}/solicitud_{id}). Si un archivo
+     * no se puede guardar, se deshace todo: no queda una solicitud con documentos faltantes.
+     */
     private function storeRequest($data, $pacientId)
     {
-        $archivos = $this->storeFiles();
         $request = new SolicitudObstetricia();
         $request->paciente_obstetrica_id = $pacientId;
         $request->user_id = Auth::user()->id;
-        if ($archivos['HISTORIA_CLINICA'])
-            $request->historia_clinica = $archivos['HISTORIA_CLINICA'];
-        if ($archivos['DOCUMENTO_IDENTIDAD'])
-            $request->documento_identidad = $archivos['DOCUMENTO_IDENTIDAD'];
-        if ($archivos['ADJUNTO_ADICIONAL'])
-            $request->historia_clinica = $archivos['ADJUNTO_ADICIONAL'];
+        $request->documento_identidad = 'pendiente'; // columna obligatoria; se reemplaza abajo
         $request->estado_solicitud_id = EstadoSolicitud::ESTADOS["PENDIENTE"];
         $request->especialidad_id = $data['especialidad_id'];
         $request->hospital_id = $this->user->linkedHospital->hospital->id;
         $request->observacion = $data['observacion'];
         $request->save();
+
+        try {
+            $archivos = $this->storeFiles($request);
+            $request->documento_identidad = $archivos['DOCUMENTO_IDENTIDAD'];
+            $request->historia_clinica = $archivos['HISTORIA_CLINICA'];
+            // Antes el adjunto adicional se guardaba por error en historia_clinica y la reemplazaba
+            $request->adjunto_adicional = $archivos['ADJUNTO_ADICIONAL'];
+            $request->save();
+        } catch (\Throwable $th) {
+            $request->delete();
+            throw $th;
+        }
+
         return $request;
     }
 
-    private function storeFiles()
+    private function storeFiles(SolicitudObstetricia $request)
     {
-        $pathDocumentoIdentidad = Str::uuid() . '.' . $this->solicitud['documento_identidad']->extension();
-        $this->solicitud['documento_identidad']->storeAs("solicitud/", $pathDocumentoIdentidad, 'obstetricia');
-        if (isset($this->solicitud['historia_clinica'])) {
-            $pathHistoria = Str::uuid() . '.' . $this->solicitud['historia_clinica']->extension();
-            $this->solicitud['historia_clinica']->storeAs("solicitud/", $pathHistoria, 'obstetricia');
-        }
-        if (isset($this->solicitud['adjunto_adicional'])) {
-            $pathAdjunto = Str::uuid() . '.' . $this->solicitud['historia_clinica']->extension();
-            $this->solicitud['adjunto_adicional']->storeAs("solicitud/", $pathAdjunto, 'obstetricia');
-        }
-        $response = [
-            "HISTORIA_CLINICA" => $pathHistoria ?? null,
-            "DOCUMENTO_IDENTIDAD" => $pathDocumentoIdentidad ?? null,
-            "ADJUNTO_ADICIONAL" => $pathAdjunto ?? null,
+        $usuario = Auth::user();
+        $carpeta = 'obstetricia/' . Archivos::carpetaUsuario($usuario) . '/solicitud_' . $request->id;
+        $campos = [
+            'DOCUMENTO_IDENTIDAD' => 'documento_identidad',
+            'HISTORIA_CLINICA'    => 'historia_clinica',
+            'ADJUNTO_ADICIONAL'   => 'adjunto_adicional',
         ];
+        $response = array_fill_keys(array_keys($campos), null);
+
+        try {
+            foreach ($campos as $tipo => $campo) {
+                $archivo = $this->solicitud[$campo] ?? null;
+                if (!$archivo) {
+                    continue;
+                }
+                // Nombre aleatorio como antes (uuid.extensión de ESTE archivo); en S3 con el tipo delante
+                $nombre = (Archivos::usaS3() ? $tipo . '_' : '') . Str::uuid() . '.' . $archivo->extension();
+                $ruta = Archivos::guardar($archivo, $carpeta, $nombre, Archivos::metadatosDe($usuario, [
+                    'solicitud-id'       => $request->id,
+                    'paciente-documento' => optional($request->paciente)->numero_documento,
+                    'tipo-documento'     => $tipo,
+                ]), 'obstetricia', 'solicitud');
+
+                // En el disco se guarda solo el nombre, como siempre (la carpeta es "solicitud/")
+                $response[$tipo] = Archivos::esS3($ruta) ? $ruta : basename($ruta);
+            }
+        } catch (\Throwable $th) {
+            foreach ($response as $ruta) {
+                if (Archivos::esS3($ruta)) {
+                    Archivos::eliminar($ruta);
+                }
+            }
+            throw $th;
+        }
+
         return $response;
     }
 
@@ -345,19 +378,46 @@ class SolicitudForm extends Component
         
     }
 
+    /**
+     * Copia de los archivos con que se responde una solicitud (también van adjuntos al correo).
+     * En S3: obstetricia/{documento de quien responde}/telemedicina/solicitud_{id}/.
+     */
     public function saveAttachFiles()
     {
+        $usuario = Auth::user();
+        $carpeta = 'obstetricia/' . Archivos::carpetaUsuario($usuario) . '/telemedicina/solicitud_' . $this->solicitud->id;
+
         foreach ($this->adjunto as $key => $file) {
-            $pathAdjunto = Str::uuid() . '.' . $file->extension();
-            $file->storeAs("files_telemedicina/", $pathAdjunto, 'obstetricia');
+            $pathAdjunto = (Archivos::usaS3() ? 'RESPUESTA_' : '') . Str::uuid() . '.' . $file->extension();
+            Archivos::guardar($file, $carpeta, $pathAdjunto, Archivos::metadatosDe($usuario, [
+                'solicitud-id'       => $this->solicitud->id,
+                'paciente-documento' => optional($this->paciente)->numero_documento,
+                'tipo-documento'     => 'RESPUESTA_TELEMEDICINA',
+            ]), 'obstetricia', 'files_telemedicina');
         }
     }
 
     public function downloadFile($filePath)
     {
         try {
-            $file = storage_path()."/obstetricia/solicitud/$filePath";
-            return response()->download($file);
+            // Solo se descargan archivos registrados en una solicitud de obstetricia (antes se
+            // aceptaba cualquier ruta enviada desde el navegador), y un hospital solo los suyos.
+            $solicitud = $filePath ? SolicitudObstetricia::where('documento_identidad', $filePath)
+                ->orWhere('historia_clinica', $filePath)
+                ->orWhere('adjunto_adicional', $filePath)
+                ->first() : null;
+
+            if (!$solicitud || ($this->isHospital
+                && (int) optional(optional($this->user->linkedHospital)->hospital)->id !== (int) $solicitud->hospital_id)) {
+                return $this->emit('alertError', 'No se encontró el archivo.');
+            }
+
+            // Archivos nuevos: en S3. Anteriores: storage/obstetricia/solicitud/{nombre}
+            if (Archivos::esS3($filePath)) {
+                return Archivos::respuesta($filePath, 'attachment');
+            }
+
+            return response()->download(storage_path('obstetricia/solicitud/' . basename($filePath)));
         } catch (\Throwable $th) {
             $this->emit('alertError', env('APP_DEBUG') ? $th->getMessage() : 'Ocurrió un error al descargar el archivo');
         }

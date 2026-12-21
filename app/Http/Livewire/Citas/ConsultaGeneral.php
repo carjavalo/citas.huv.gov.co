@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Models\Sede;
 use App\Models\servicios;
 use App\Models\eps;
+use App\Support\Archivos;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Mail;
@@ -384,8 +385,8 @@ class ConsultaGeneral extends Component
                 continue;
             }
 
-            $ruta = public_path($sol->certfdo_cita);
-            if (!file_exists($ruta)) {
+            // El certificado puede estar en S3 (citaciones nuevas) o en el disco (anteriores).
+            if (!Archivos::existe($sol->certfdo_cita)) {
                 $sinArchivo++;
                 continue;
             }
@@ -394,7 +395,7 @@ class ConsultaGeneral extends Component
                 Mail::to($sol->email)->queue(new ReenvioCitacion(
                     trim($sol->name . ' ' . $sol->apellido1 . ' ' . $sol->apellido2),
                     $sol->servnomb,
-                    $ruta,
+                    $sol->certfdo_cita,
                     $sol->solicitud_mensaje_agendamiento
                 ));
                 $encolados++;
@@ -589,30 +590,56 @@ class ConsultaGeneral extends Component
     {
         $this->authorize('citas.consulta.agendar');
         $this->validate();
-        $carpeta = 'Documentos/usuario'.$this->pacid.'/solicitud_'.$this->solnum;  //Se almacena la ruta de la solicitud
+
+        $rutas_adjuntos = [];
+        $citaGuardada = false;
 
         try {
-            $paciente = User::where('id','=',$this->pacid)->get(['name','apellido1','apellido2'])->first();
+            // La solicitud y su paciente se leen de la base de datos y no de las propiedades
+            // públicas del componente: así el certificado queda siempre en la solicitud correcta.
+            $solicitudBd = solicitudes::findOrFail($this->solicitud);
+            $paciente = User::findOrFail($solicitudBd->pacid);
             $datos_paciente = $paciente->name.' '.$paciente->apellido1.' '.$paciente->apellido2;
+
+            // En S3 (lo normal) el certificado va en la carpeta de la solicitud, junto a los
+            // documentos del paciente: solicitudes/{documento del paciente}/solicitud_{id}.
+            // Con ARCHIVOS_DISCO=local se guarda como antes en public/Documentos.
+            $carpetaS3 = 'solicitudes/'.Archivos::carpetaUsuario($paciente).'/solicitud_'.$solicitudBd->id;
+            $carpeta = 'Documentos/usuario'.$solicitudBd->pacid.'/solicitud_'.$solicitudBd->solnum;
 
             // Los archivos se guardan ANTES de encolar el correo: el job corre
             // en otro proceso, donde el archivo temporal de Livewire ya no
             // existe, así que solo se le pueden pasar rutas definitivas.
-            $rutas_adjuntos = [];
-            foreach($this->adjunto as $archivo){
+            $certificado = null;
+            foreach ($this->adjunto as $indice => $archivo) {
                 if (!$archivo) {
                     continue; // Los adjuntos 1 y 2 son opcionales.
                 }
-                $archivo->storeAs($carpeta, $archivo->getClientOriginalName(), 'upload');
-                $rutas_adjuntos[] = public_path($carpeta.'/'.$archivo->getClientOriginalName());
+                $original = $archivo->getClientOriginalName();
+                // CERT_ = certificado de citación (adjunto 0); ADJ1_, ADJ2_ = adjuntos adicionales.
+                $nombre = Archivos::usaS3()
+                    ? ((int) $indice === 0 ? 'CERT_' : 'ADJ'.(int) $indice.'_').Archivos::nombreSeguro($original)
+                    : $original;
+
+                $ruta = Archivos::guardar($archivo, $carpetaS3, $nombre, Archivos::metadatosDe(Auth::user(), [
+                    'solicitud-id'       => $solicitudBd->id,
+                    'solicitud-numero'   => $solicitudBd->solnum,
+                    'paciente-id'        => $paciente->id,
+                    'paciente-documento' => $paciente->ndocumento,
+                    'tipo-documento'     => (int) $indice === 0 ? 'CERTIFICADO_CITA' : 'ADJUNTO_CITA',
+                ]), 'upload', $carpeta);
+
+                $rutas_adjuntos[] = ['ruta' => $ruta, 'nombre' => $original];
+                if ((int) $indice === 0) {
+                    $certificado = $ruta;
+                }
             }
-            $certificado = $carpeta.'/'.$this->adjunto[0]->getClientOriginalName();
 
             // La cita se persiste y el correo se encola en la misma transacción:
             // o quedan ambos, o no queda ninguno. afterCommit() evita que el
             // worker tome el job antes de que el nuevo estado esté confirmado.
-            \Illuminate\Support\Facades\DB::transaction(function () use ($certificado, $rutas_adjuntos, $datos_paciente) {
-                solicitudes::where('id', $this->solicitud)->update([
+            \Illuminate\Support\Facades\DB::transaction(function () use ($solicitudBd, $certificado, $rutas_adjuntos, $datos_paciente) {
+                solicitudes::where('id', $solicitudBd->id)->update([
                     'estado'                                    => 'Agendado',
                     'usercod'                                   => Auth::user()->id,
                     'certfdo_cita'                              => $certificado,
@@ -630,6 +657,7 @@ class ConsultaGeneral extends Component
                         ->afterCommit()
                 ); //SE ENCOLA EL CORREO CON LOS DATOS DE LA CITA
             });
+            $citaGuardada = true;
 
             $this->despacharCorreosEnSegundoPlano();
 
@@ -646,6 +674,16 @@ class ConsultaGeneral extends Component
                 'correo'       => $this->correo,
                 'error'        => $th->getMessage(),
             ]);
+
+            // Si la cita no quedó guardada, los archivos ya subidos a S3 no pertenecen a
+            // ninguna solicitud: se borran (en el reintento se suben de nuevo).
+            if (!$citaGuardada) {
+                foreach ($rutas_adjuntos as $adjunto) {
+                    if (Archivos::esS3($adjunto['ruta'])) {
+                        Archivos::eliminar($adjunto['ruta']);
+                    }
+                }
+            }
 
             $solicitud = solicitudes::find($this->solicitud);
             if ($solicitud) {
@@ -810,11 +848,8 @@ class ConsultaGeneral extends Component
                 return;
             }
 
-            // Eliminar carpeta de archivos físicos antes de borrar el registro
-            $carpeta = 'Documentos/usuario' . $solicitud->pacid . '/solicitud_' . $solicitud->id;
-            if (Storage::disk('upload')->exists($carpeta)) {
-                Storage::disk('upload')->deleteDirectory($carpeta);
-            }
+            // Eliminar los archivos de la solicitud (en S3 y/o en el disco) antes de borrar el registro
+            Archivos::eliminarDeSolicitud($solicitud);
 
             $solicitud->delete();
             $this->emit('alertSuccess', 'Solicitud y documentos eliminados correctamente.');
@@ -838,15 +873,12 @@ class ConsultaGeneral extends Component
         
         try {
             $solicitudesAEliminar = solicitudes::whereIn('id', $this->selectedSolicitudes)
-                ->select('id', 'pacid')
+                ->select('id', 'pacid', 'pachis', 'pacordmed', 'pacdocid', 'pacauto', 'soporte_patologia', 'certfdo_cita')
                 ->get();
 
-            // Eliminar carpetas de archivos físicos de cada solicitud
+            // Eliminar los archivos de cada solicitud (en S3 y/o en el disco)
             foreach ($solicitudesAEliminar as $sol) {
-                $carpeta = 'Documentos/usuario' . $sol->pacid . '/solicitud_' . $sol->id;
-                if (Storage::disk('upload')->exists($carpeta)) {
-                    Storage::disk('upload')->deleteDirectory($carpeta);
-                }
+                Archivos::eliminarDeSolicitud($sol);
             }
 
             $count = $solicitudesAEliminar->count();

@@ -47,9 +47,13 @@ return [
             'root'      => public_path()
         ],
 
+        // Almacenamiento de los archivos nuevos que adjuntan los usuarios (ver config/archivos.php).
+        // No usar este disco como FILESYSTEM_DRIVER: Livewire guarda en el disco por defecto
+        // los archivos temporales de cada subida, y esos deben quedar en el servidor.
         's3' => [
-            // Definir la carpeta del proyecto
-            'root' => env('AWS_ROOT'),
+            // Carpeta del aplicativo dentro del bucket. No cambiarla después de empezar a usar S3:
+            // en la base de datos las rutas se guardan relativas a esta carpeta.
+            'root' => env('AWS_ROOT', 'citas.huv.gov.co'),
 
             'driver' => 's3',
             'key' => env('AWS_ACCESS_KEY_ID'),

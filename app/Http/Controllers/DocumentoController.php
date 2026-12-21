@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\solicitudes;
+use App\Support\Archivos;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Auth;
 use Symfony\Component\HttpFoundation\Response;
 
 class DocumentoController extends Controller
@@ -48,6 +50,13 @@ class DocumentoController extends Controller
      */
     private function servirDocumento($rutaRelativa)
     {
+        // Documentos nuevos: están en Amazon S3 (la ruta guardada empieza por "s3:")
+        if (Archivos::esS3($rutaRelativa)) {
+            return $this->servirDesdeS3($rutaRelativa);
+        }
+
+        // Documentos anteriores: siguen en el disco del servidor (public/Documentos).
+
         // Decodificar caracteres URL-encoded que puedan quedar (%20, %C3%93, etc.)
         $rutaRelativa = urldecode($rutaRelativa);
         
@@ -85,7 +94,12 @@ class DocumentoController extends Controller
         if ($rutaNormalizada === false || $directorioBase === false || strpos($rutaNormalizada, $directorioBase) !== 0) {
             abort(403, 'Acceso no autorizado');
         }
-        
+
+        // Solo lo ve el paciente dueño (carpeta Documentos/usuario{id}) o el personal autorizado.
+        // Se mira la ruta ya resuelta, para que "usuario5/../usuario6/..." no engañe la verificación.
+        $relativa = ltrim(str_replace('\\', '/', substr($rutaNormalizada, strlen($directorioBase))), '/');
+        $this->autorizar(preg_match('#^usuario(\d+)/#', $relativa, $m) ? (int) $m[1] : null);
+
         // Obtener el tipo MIME del archivo
         $mimeType = mime_content_type($rutaCompleta);
         
@@ -97,6 +111,48 @@ class DocumentoController extends Controller
             'Content-Type' => $mimeType,
             'Content-Disposition' => 'inline; filename="' . rawurlencode($nombreArchivo) . '"'
         ]);
+    }
+
+    /**
+     * Sirve un documento guardado en S3.
+     *
+     * La ruta debe estar registrada en la solicitud cuyo id aparece en ella
+     * (solicitudes/{documento}/solicitud_{id}/...): así solo se entregan archivos que
+     * pertenecen a una solicitud, y el permiso se decide con el paciente de esa solicitud.
+     */
+    private function servirDesdeS3(string $ruta)
+    {
+        if (!preg_match('#^solicitudes/[^/]+/solicitud_(\d+)/[^/]+$#', Archivos::claveS3($ruta), $m)) {
+            abort(404, 'Documento no encontrado');
+        }
+
+        $solicitud = solicitudes::find((int) $m[1]);
+        $campos = ['pachis', 'pacordmed', 'pacdocid', 'pacauto', 'soporte_patologia', 'certfdo_cita'];
+        if (!$solicitud || !in_array($ruta, $solicitud->only($campos), true)) {
+            abort(404, 'Documento no encontrado');
+        }
+
+        $this->autorizar((int) $solicitud->pacid);
+
+        return Archivos::respuesta($ruta, 'inline');
+    }
+
+    /**
+     * Un documento lo puede ver el paciente al que pertenece o quien consulta las
+     * solicitudes de todos los pacientes (permiso citas.consulta.solicitudes).
+     */
+    private function autorizar(?int $pacienteId): void
+    {
+        $usuario = Auth::user();
+
+        if ($usuario && $pacienteId !== null && (int) $usuario->id === $pacienteId) {
+            return;
+        }
+        if ($usuario && $usuario->can('citas.consulta.solicitudes')) {
+            return;
+        }
+
+        abort(403, 'No tiene permiso para ver este documento.');
     }
 
     /**
@@ -115,7 +171,9 @@ class DocumentoController extends Controller
     /**
      * Genera la URL segura para visualizar un documento
      * 
-     * @param string|null $ruta - Ruta relativa del documento (ej: Documentos/usuario123/solicitud_1/archivo.pdf)
+     * @param string|null $ruta - Ruta guardada en la base de datos: relativa a public/ en los documentos
+     *                          anteriores (ej: Documentos/usuario123/solicitud_1/archivo.pdf) o con el prefijo
+     *                          "s3:" en los que están en Amazon S3 (ej: s3:solicitudes/1144/solicitud_9/HC_x.pdf)
      * @return string|null
      */
     public static function generarUrl($ruta)

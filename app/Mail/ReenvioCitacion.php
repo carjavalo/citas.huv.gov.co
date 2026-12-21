@@ -2,6 +2,7 @@
 
 namespace App\Mail;
 
+use App\Support\Archivos;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
@@ -26,7 +27,11 @@ class ReenvioCitacion extends Mailable implements ShouldQueue
 
     public $paciente, $servicio, $mensaje;
 
-    /** @var string Ruta ABSOLUTA del certificado (el worker corre en otro cwd). */
+    /**
+     * @var string Ruta del certificado tal como está en la base de datos: "s3:..." si está
+     *             en Amazon S3 o relativa a public/. También se acepta una ruta absoluta
+     *             (correos que ya estaban en cola antes del cambio a S3).
+     */
     public $rutaCertificado;
 
     public function __construct($paciente, $servicio, $rutaCertificado, $mensaje = null)
@@ -42,9 +47,7 @@ class ReenvioCitacion extends Mailable implements ShouldQueue
         $this->subject('Reenvío: los datos de su cita programada')
             ->markdown('emails.reenvio-citacion');
 
-        if ($this->rutaCertificado && file_exists($this->rutaCertificado)) {
-            $this->attach($this->rutaCertificado);
-        }
+        Archivos::adjuntar($this, $this->rutaCertificado, Archivos::nombreVisible($this->rutaCertificado));
 
         return $this;
     }

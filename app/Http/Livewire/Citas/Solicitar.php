@@ -7,6 +7,7 @@ use App\Models\Pservicio;
 use App\Models\servicios;
 use App\Models\solicitudes;
 use App\Models\Sede;
+use App\Support\Archivos;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -187,14 +188,24 @@ class Solicitar extends Component
         }
         
         try {
-            // 1. Capturar nombres originales de archivos ANTES de cualquier operación
-            //    Se agregan prefijos por tipo de documento para evitar sobreescritura
-            //    cuando el usuario sube archivos con el mismo nombre en campos diferentes
-            $nombreHistoria = 'HC_' . $this->historia->getClientOriginalName();
-            $nombreOrdenMedica = 'OM_' . $this->ordenMedica->getClientOriginalName();
-            $nombreDocId = 'DI_' . $this->pacdocid->getClientOriginalName();
-            $nombreAutorizacion = $this->autorizacion ? 'AU_' . $this->autorizacion->getClientOriginalName() : null;
-            $nombreSoportePatologia = $this->soporte_patologia ? 'SP_' . $this->soporte_patologia->getClientOriginalName() : null;
+            // 1. Documentos de la solicitud: campo en BD => [prefijo, archivo, nombre].
+            //    Los prefijos por tipo de documento evitan la sobreescritura cuando el usuario
+            //    sube archivos con el mismo nombre en campos diferentes. En S3 el nombre se
+            //    limpia (sin tildes ni espacios); el original queda en los metadatos del archivo.
+            $documentos = [];
+            foreach ([
+                'pachis'            => ['HC', $this->historia],
+                'pacordmed'         => ['OM', $this->ordenMedica],
+                'pacdocid'          => ['DI', $this->pacdocid],
+                'pacauto'           => ['AU', $this->autorizacion],
+                'soporte_patologia' => ['SP', $this->soporte_patologia],
+            ] as $campo => [$prefijo, $archivo]) {
+                if ($archivo) {
+                    $original = $archivo->getClientOriginalName();
+                    $nombre = $prefijo . '_' . (Archivos::usaS3() ? Archivos::nombreSeguro($original) : $original);
+                    $documentos[$campo] = [$prefijo, $archivo, $nombre];
+                }
+            }
 
             // 2. Crear registro en BD con solnum atómico
             //    Paso 1: Insertar registro con rutas temporales
@@ -223,30 +234,38 @@ class Solicitar extends Component
             });
 
             // 3. Usar el ID autoincremental (único y nunca se repite) para la carpeta de archivos
-            //    Esto evita colisiones cuando una solicitud es eliminada y se crea otra
+            //    Esto evita colisiones cuando una solicitud es eliminada y se crea otra.
+            //    En S3 (lo normal) la carpeta lleva el número de documento del paciente:
+            //    solicitudes/{documento}/solicitud_{id}. Con ARCHIVOS_DISCO=local se usa la
+            //    carpeta de siempre en public/: Documentos/usuario{id}/solicitud_{id}.
+            $usuario = Auth::user();
+            $carpetaS3 = 'solicitudes/' . Archivos::carpetaUsuario($usuario) . '/solicitud_' . $sol->id;
             $rutaBase = 'Documentos/usuario' . $userId . '/solicitud_' . $sol->id;
 
-            // 4. Almacenar archivos obligatorios
-            $this->historia->storeAs($rutaBase, $nombreHistoria, 'upload');
-            $this->ordenMedica->storeAs($rutaBase, $nombreOrdenMedica, 'upload');
-            $this->pacdocid->storeAs($rutaBase, $nombreDocId, 'upload');
+            // 4. Almacenar los archivos y 5. actualizar el registro con sus rutas definitivas.
+            //    Si alguno no se puede guardar (p. ej. S3 no responde), se deshace todo: se
+            //    borran los ya subidos y la solicitud, para que no quede una solicitud con
+            //    documentos faltantes o rutas 'pendiente'. El paciente ve el error y reintenta.
+            $rutas = ['pacauto' => null, 'soporte_patologia' => null];
+            try {
+                foreach ($documentos as $campo => [$prefijo, $archivo, $nombre]) {
+                    $rutas[$campo] = Archivos::guardar($archivo, $carpetaS3, $nombre, Archivos::metadatosDe($usuario, [
+                        'solicitud-id'       => $sol->id,
+                        'solicitud-numero'   => $sol->solnum,
+                        'paciente-id'        => $userId,
+                        'paciente-documento' => $usuario->ndocumento,
+                        'tipo-documento'     => $prefijo,
+                    ]), 'upload', $rutaBase);
+                }
 
-            // 5. Almacenar archivos opcionales
-            if ($this->autorizacion) {
-                $this->autorizacion->storeAs($rutaBase, $nombreAutorizacion, 'upload');
+                $sol->update($rutas);
+            } catch (\Throwable $e) {
+                foreach ($rutas as $ruta) {
+                    Archivos::eliminar($ruta);
+                }
+                $sol->delete();
+                throw $e;
             }
-            if ($this->soporte_patologia) {
-                $this->soporte_patologia->storeAs($rutaBase, $nombreSoportePatologia, 'upload');
-            }
-
-            // 6. Actualizar el registro con las rutas definitivas de los archivos
-            $sol->update([
-                'pachis'            => $rutaBase . '/' . $nombreHistoria,
-                'pacordmed'         => $rutaBase . '/' . $nombreOrdenMedica,
-                'pacdocid'          => $rutaBase . '/' . $nombreDocId,
-                'pacauto'           => $nombreAutorizacion ? $rutaBase . '/' . $nombreAutorizacion : null,
-                'soporte_patologia' => $nombreSoportePatologia ? $rutaBase . '/' . $nombreSoportePatologia : null,
-            ]);
 
                     // Verificación de integridad tras crear solicitud
                     try {
@@ -262,7 +281,7 @@ class Solicitar extends Component
                 'pacid' => $userId,
                 'solnum' => $sol->solnum,
                 'id' => $sol->id,
-                'ruta' => $rutaBase,
+                'ruta' => Archivos::usaS3() ? 's3:' . $carpetaS3 : $rutaBase,
             ]);
 
             $this->emit('alertSuccessCita', 'Solicitud #' . $sol->solnum . ' enviada satisfactoriamente.');

@@ -64,6 +64,14 @@
         </div>
     @endif
 
+    @if (session()->has('error'))
+        <div class="fixed top-4 right-4 z-50 bg-red-500 text-white px-6 py-3 rounded-lg shadow-lg flex items-center"
+             x-data="{ show: true }" x-show="show" x-init="setTimeout(() => show = false, 6000)">
+            <span class="material-icons mr-2">error</span>
+            {{ session('error') }}
+        </div>
+    @endif
+
     {{-- Breadcrumb --}}
     <div class="bg-white border-b border-gray-200">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-12 flex items-center justify-between">
@@ -230,7 +238,7 @@
                     <div class="relative w-full sm:w-48 h-32 flex-shrink-0 rounded-lg overflow-hidden bg-gray-100">
                         @if($campana->imagen)
                             <img alt="{{ $campana->titulo }}" class="w-full h-full object-cover {{ $campana->estado !== 'publicado' ? 'filter grayscale' : '' }}" 
-                                 src="{{ asset('storage/' . $campana->imagen) }}"/>
+                                 src="{{ $campana->imagen_url }}"/>
                         @else
                             <div class="w-full h-full flex items-center justify-center bg-gray-200">
                                 <span class="material-icons text-gray-400 text-4xl">image</span>
@@ -275,7 +283,7 @@
                                     {{ ucfirst($campana->categoria) }}
                                 </span>
                                 @if($campana->archivo_pdf)
-                                    <a href="{{ asset('storage/' . $campana->archivo_pdf) }}" target="_blank" class="flex items-center text-red-500 hover:text-red-700">
+                                    <a href="{{ $campana->pdf_url }}" target="_blank" class="flex items-center text-red-500 hover:text-red-700">
                                         <span class="material-icons text-sm mr-1">picture_as_pdf</span> PDF
                                     </a>
                                 @endif
@@ -534,7 +542,7 @@
                                         <img src="{{ $imagen->temporaryUrl() }}" class="mx-auto h-32 object-cover rounded mb-2">
                                         <p class="text-xs text-green-600">Nueva imagen seleccionada</p>
                                     @elseif($imagenActual)
-                                        <img src="{{ asset('storage/' . $imagenActual) }}" class="mx-auto h-32 object-cover rounded mb-2">
+                                        <img src="{{ \App\Models\Campana::urlDe($imagenActual, $campana_id, 'imagen') }}" class="mx-auto h-32 object-cover rounded mb-2">
                                         <p class="text-xs text-gray-500">Clic para cambiar imagen</p>
                                     @else
                                         <span class="material-icons text-gray-400 text-4xl mb-2">cloud_upload</span>
@@ -551,7 +559,7 @@
                             @if($videoActual)
                                 <div class="mb-2">
                                     <video controls class="w-full h-24 rounded">
-                                        <source src="{{ asset('storage/' . $videoActual) }}" type="video/mp4">
+                                        <source src="{{ \App\Models\Campana::urlDe($videoActual, $campana_id, 'video') }}" type="video/mp4">
                                     </video>
                                     <p class="text-xs text-gray-500 mt-1">Video actual (clic abajo para cambiar)</p>
                                 </div>
@@ -578,7 +586,7 @@
                         <div>
                             <label class="block text-sm font-medium text-gray-700 mb-2">Archivo PDF</label>
                             @if($pdfActual)
-                                <p class="text-xs text-gray-500 mb-2">PDF actual: <a href="{{ asset('storage/' . $pdfActual) }}" target="_blank" class="text-blue-600 hover:underline">Ver PDF</a></p>
+                                <p class="text-xs text-gray-500 mb-2">PDF actual: <a href="{{ \App\Models\Campana::urlDe($pdfActual, $campana_id, 'pdf') }}" target="_blank" class="text-blue-600 hover:underline">Ver PDF</a></p>
                             @endif
                             <input type="file" wire:model="archivo_pdf" accept=".pdf" class="w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100">
                             @error('archivo_pdf') <span class="text-red-500 text-xs">{{ $message }}</span> @enderror

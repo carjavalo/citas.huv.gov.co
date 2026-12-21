@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Http\Livewire\Citas\ConsultaGeneral;
 use App\Mail\ReenvioCitacion;
 use App\Models\solicitudes;
+use App\Support\Archivos;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -195,7 +196,7 @@ class DiagnosticarSolicitudesProcesando extends Command
 
         foreach ($solicitudes as $sol) {
             $certificado = $sol->certfdo_cita;
-            $existeCert  = $certificado && file_exists(public_path($certificado));
+            $existeCert  = $certificado && Archivos::existe($certificado); // en S3 o en el disco
 
             // certfdo_cita se escribía en el MISMO update que ponía 'Agendado',
             // y ese update iba DESPUÉS de guardar el archivo y enviar el correo.
@@ -407,7 +408,7 @@ class DiagnosticarSolicitudesProcesando extends Command
             $sol  = $item['sol'];
             $ruta = $item['certfdo'] ?: $sol->certfdo_cita;
 
-            if (!$ruta || !file_exists(public_path($ruta))) {
+            if (!$ruta || !Archivos::existe($ruta)) {
                 $this->warn("  ID {$sol->id}: sin certificado en disco, no se reenvía.");
                 $fallidos++;
                 continue;
@@ -418,7 +419,7 @@ class DiagnosticarSolicitudesProcesando extends Command
                 Mail::to($sol->email)->send(new ReenvioCitacion(
                     $paciente,
                     $sol->servnomb,
-                    public_path($ruta),
+                    $ruta, // "s3:..." o relativa a public/
                     $sol->solicitud_mensaje_agendamiento
                 ));
                 $this->info("  ID {$sol->id}: encolado para {$sol->email}");

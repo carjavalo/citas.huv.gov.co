@@ -118,9 +118,9 @@
                 @php
                     $campana = $diapositiva['campana'];
                     $estilo = $diapositiva['estilo'];
-                    $urlVideo = $campana->video ? asset('storage/' . $campana->video) : null;
-                    $urlImagen = $campana->imagen ? asset('storage/' . $campana->imagen) : null;
-                    $urlPdf = $campana->archivo_pdf ? asset('storage/' . $campana->archivo_pdf) : null;
+                    $urlVideo = $campana->video_url;
+                    $urlImagen = $campana->imagen_url;
+                    $urlPdf = $campana->pdf_url;
                     $tipoVideo = $tiposVideoLogin[strtolower(pathinfo((string) $campana->video, PATHINFO_EXTENSION))] ?? null;
                 @endphp
                 {{-- Solo la primera diapositiva trae sus archivos de entrada; las demás se cargan al acercarse (data-*) --}}
